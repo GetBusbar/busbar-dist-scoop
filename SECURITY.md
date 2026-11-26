@@ -13,7 +13,7 @@ requests, or discussions.**
 Instead, report privately through either channel:
 
 - Email **security@getbusbar.com**, or
-- GitHub's [private vulnerability reporting](https://github.com/GetBusbar/homebrew-busbar/security/advisories/new)
+- GitHub's [private vulnerability reporting](https://github.com/GetBusbar/scoop-busbar/security/advisories/new)
   (the **Security** tab on the repository).
 
 The **security contact** for this project is the Busbar maintainer, **Matthew Jackson**, who owns
@@ -28,7 +28,7 @@ Please include:
 
 We aim to **acknowledge your report within 48 hours**, work with you on a fix, and
 coordinate disclosure timing. Confirmed vulnerabilities are published as
-[GitHub Security Advisories](https://github.com/GetBusbar/homebrew-busbar/security/advisories),
+[GitHub Security Advisories](https://github.com/GetBusbar/scoop-busbar/security/advisories),
 through which we request and issue **CVE** identifiers. We credit reporters who wish to be
 credited once a fix is released.
 
@@ -47,5 +47,5 @@ against systems operated by our users or other parties.
 
 ## Scope
 
-This policy covers the Busbar Homebrew tap, including the formulae and the integrity of the downloads and checksums they reference. Issues in the Busbar gateway itself are covered by the
+This policy covers the Busbar Scoop bucket, including the manifest and the integrity of the download and checksum it references. Issues in the Busbar gateway itself are covered by the
 [main policy](https://github.com/GetBusbar/busbar/blob/dev/SECURITY.md).
