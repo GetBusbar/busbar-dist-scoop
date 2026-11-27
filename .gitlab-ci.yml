@@ -9,7 +9,7 @@ stages: [check]
 # Every manifest in the bucket is valid JSON and carries the fields Scoop requires.
 manifest-lint:
   stage: check
-  tags: [arm]
+  tags: [native] # ordinary check: class native (Mac host), run once
   interruptible: true
   variables: {GIT_DEPTH: "1"}
   script:
