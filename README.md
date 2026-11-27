@@ -1,9 +1,9 @@
-# scoop-busbar
+# busbar-dist-scoop
 
 Scoop bucket for [Busbar](https://getbusbar.com), a single-binary LLM gateway.
 
 ```powershell
-scoop bucket add busbar https://github.com/GetBusbar/scoop-busbar
+scoop bucket add busbar https://github.com/GetBusbar/busbar-dist-scoop
 scoop install busbar
 
 busbar --version
