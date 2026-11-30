@@ -9,19 +9,16 @@ stages: [check]
 variables:
   BUSBAR_POOL_SUFFIX: ""   # default for MRs and before the protected group variable exists; the protected group variable (infra gitlab/ pool_suffix.tf) overrides it on protected refs
 
-# Every manifest in the bucket is valid JSON and carries the fields Scoop requires.
+# Every manifest in the bucket is valid JSON and carries the fields Scoop requires (scripts/lint-manifests.sh);
+# tests/run.sh proves the lint against fixtures, so it is exercised even while bucket/ is empty.
 manifest-lint:
   stage: check
   tags: ["native${BUSBAR_POOL_SUFFIX}"] # ordinary check: class native (Mac host), run once
   interruptible: true
   variables: {GIT_DEPTH: "1"}
   script:
-    - |
-      set -eu
-      for f in bucket/*.json; do
-        [ -e "$f" ] || continue
-        jq -e 'has("version") and has("homepage") and has("license") and (.architecture | type == "object")' "$f" >/dev/null
-      done
+    - sh tests/run.sh
+    - sh scripts/lint-manifests.sh bucket
 
 # Protected-ref pipelines (dev, main, qa, tags) must take protected runners: GitLab hands a protected job to
 # an unprotected runner that merge request code shares. BUSBAR_POOL_SUFFIX is a protected group variable
