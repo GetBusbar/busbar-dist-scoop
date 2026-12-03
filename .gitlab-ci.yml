@@ -23,6 +23,13 @@ manifest-lint:
     - sh scripts/lint-manifests.sh bucket
     - |
       awk '
+        /^manifest-lint:/ { lint = 1; next }
+        /^[^[:space:]#]/ { lint = 0 }
+        lint && $0 == "  tags: [\"nix${BUSBAR_POOL_SUFFIX}\"]" { unix = 1 }
+        END { if (!unix) { print "manifest-lint requires the Unix class for its ref"; exit 1 } }
+      ' .gitlab-ci.yml
+    - |
+      awk '
         /^workflow:/ { workflow = 1; next }
         workflow && /^[^[:space:]#]/ { workflow = 0 }
         workflow && /- if:/ {
