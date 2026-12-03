@@ -46,13 +46,6 @@ manifest-lint:
         END { if (!(mr && mr < explicit_pool && explicit_pool < branch)) { print "Protected Scoop checks require an explicit protected pool before the default branch fallback"; exit 1 } }
       ' .gitlab-ci.yml
 
-# Exercise the checksum-pinned fetch and manifest fixtures while the Unix registration is pending.
-manifest-lint-native-proof:
-  extends: manifest-lint
-  tags: ["native${BUSBAR_POOL_SUFFIX}"]
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-
 # Protected-ref pipelines (dev, main, qa, tags) must take protected runners: GitLab hands a protected job to
 # an unprotected runner that merge request code shares. BUSBAR_POOL_SUFFIX is a protected group variable
 # ("-protected" on protected refs, empty elsewhere), so a class tag is written "native${BUSBAR_POOL_SUFFIX}".
