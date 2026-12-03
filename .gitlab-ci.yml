@@ -19,6 +19,18 @@ manifest-lint:
   script:
     - sh tests/run.sh
     - sh scripts/lint-manifests.sh bucket
+    - |
+      awk '
+        /^workflow:/ { workflow = 1; next }
+        workflow && /^[^[:space:]#]/ { workflow = 0 }
+        workflow && /- if:/ {
+          if (index($0, "CI_PIPELINE_SOURCE == \"merge_request_event\"")) mr = NR
+          guarded = (index($0, "CI_COMMIT_REF_PROTECTED == \"true\"") && index($0, "CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH") && index($0, "CI_PIPELINE_SOURCE == \"web\""))
+          if (!guarded && index($0, "CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH")) branch = NR
+        }
+        workflow && guarded && /BUSBAR_POOL_SUFFIX: "-protected"/ { explicit_pool = NR }
+        END { if (!(mr && mr < explicit_pool && explicit_pool < branch)) { print "Protected Scoop checks require an explicit protected pool before the default branch fallback"; exit 1 } }
+      ' .gitlab-ci.yml
 
 # Protected-ref pipelines (dev, main, qa, tags) must take protected runners: GitLab hands a protected job to
 # an unprotected runner that merge request code shares. BUSBAR_POOL_SUFFIX is a protected group variable
