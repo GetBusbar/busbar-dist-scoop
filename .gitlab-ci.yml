@@ -28,6 +28,7 @@ ci-pool-tags:
   tags: ["nix${BUSBAR_POOL_SUFFIX}"]
   interruptible: true
   script:
+    - uname -sm  # record the actual OS and architecture for the Unix rollout
     - |
       awk '
         /^ci-pool-tags:/ { guard = 1; next }
