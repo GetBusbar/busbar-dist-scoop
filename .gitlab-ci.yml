@@ -15,9 +15,14 @@ variables:
 # tests/run.sh proves the lint against fixtures, so it is exercised even while bucket/ is empty.
 manifest-lint:
   stage: check
-  tags: ["native${BUSBAR_POOL_SUFFIX}"] # ordinary check: class native (Mac host), run once
+  tags: ["nix${BUSBAR_POOL_SUFFIX}"]
   interruptible: true
   variables: {GIT_DEPTH: "1"}
+  before_script:
+    - jq_bin=$(mktemp -d)
+    - trap 'rm -rf "$jq_bin"' EXIT
+    - sh scripts/fetch-jq.sh "$jq_bin"
+    - export PATH="$jq_bin:$PATH"
   script:
     - sh tests/run.sh
     - sh scripts/lint-manifests.sh bucket
@@ -40,6 +45,13 @@ manifest-lint:
         workflow && guarded && /BUSBAR_POOL_SUFFIX: "-protected"/ { explicit_pool = NR }
         END { if (!(mr && mr < explicit_pool && explicit_pool < branch)) { print "Protected Scoop checks require an explicit protected pool before the default branch fallback"; exit 1 } }
       ' .gitlab-ci.yml
+
+# Exercise the checksum-pinned fetch and manifest fixtures while the Unix registration is pending.
+manifest-lint-native-proof:
+  extends: manifest-lint
+  tags: ["native${BUSBAR_POOL_SUFFIX}"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
 # Protected-ref pipelines (dev, main, qa, tags) must take protected runners: GitLab hands a protected job to
 # an unprotected runner that merge request code shares. BUSBAR_POOL_SUFFIX is a protected group variable
