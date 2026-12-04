@@ -1,6 +1,8 @@
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_PIPELINE_SOURCE == "web")'
+      variables: {BUSBAR_POOL_SUFFIX: "-protected"}
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "web"'
 
@@ -13,22 +15,54 @@ variables:
 # tests/run.sh proves the lint against fixtures, so it is exercised even while bucket/ is empty.
 manifest-lint:
   stage: check
-  tags: ["native${BUSBAR_POOL_SUFFIX}"] # ordinary check: class native (Mac host), run once
+  tags: ["nix${BUSBAR_POOL_SUFFIX}"]
   interruptible: true
   variables: {GIT_DEPTH: "1"}
+  before_script:
+    - jq_bin=$(mktemp -d)
+    - trap 'rm -rf "$jq_bin"' EXIT
+    - sh scripts/fetch-jq.sh "$jq_bin"
+    - export PATH="$jq_bin:$PATH"
   script:
     - sh tests/run.sh
     - sh scripts/lint-manifests.sh bucket
+    - |
+      awk '
+        /^manifest-lint:/ { lint = 1; next }
+        /^[^[:space:]#]/ { lint = 0 }
+        lint && $0 == "  tags: [\"nix${BUSBAR_POOL_SUFFIX}\"]" { unix = 1 }
+        END { if (!unix) { print "manifest-lint requires the Unix class for its ref"; exit 1 } }
+      ' .gitlab-ci.yml
+    - |
+      awk '
+        /^workflow:/ { workflow = 1; next }
+        workflow && /^[^[:space:]#]/ { workflow = 0 }
+        workflow && /- if:/ {
+          if (index($0, "CI_PIPELINE_SOURCE == \"merge_request_event\"")) mr = NR
+          guarded = (index($0, "CI_COMMIT_REF_PROTECTED == \"true\"") && index($0, "CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH") && index($0, "CI_PIPELINE_SOURCE == \"web\""))
+          if (!guarded && index($0, "CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH")) branch = NR
+        }
+        workflow && guarded && /BUSBAR_POOL_SUFFIX: "-protected"/ { explicit_pool = NR }
+        END { if (!(mr && mr < explicit_pool && explicit_pool < branch)) { print "Protected Scoop checks require an explicit protected pool before the default branch fallback"; exit 1 } }
+      ' .gitlab-ci.yml
 
 # Protected-ref pipelines (dev, main, qa, tags) must take protected runners: GitLab hands a protected job to
 # an unprotected runner that merge request code shares. BUSBAR_POOL_SUFFIX is a protected group variable
 # ("-protected" on protected refs, empty elsewhere), so a class tag is written "native${BUSBAR_POOL_SUFFIX}".
 ci-pool-tags:
   stage: check
-  tags: ["native${BUSBAR_POOL_SUFFIX}"]
+  tags: ["nix${BUSBAR_POOL_SUFFIX}"]
   interruptible: true
   script:
+    - uname -sm  # record the actual OS and architecture for the Unix rollout
+    - |
+      awk '
+        /^ci-pool-tags:/ { guard = 1; next }
+        /^[^[:space:]#]/ { guard = 0 }
+        guard && /^  tags: \["nix\$\{BUSBAR_POOL_SUFFIX\}"\]/ { unix = 1 }
+        END { if (!unix) { print "ci-pool-tags requires the Unix pool for its ref"; exit 1 } }
+      ' .gitlab-ci.yml
     - |   # a literal unprotected class tag (native, linux, x86) in this repository's CI YAML is refused
-      bad=$(awk '/^[[:space:]]*tags:[[:space:]]*\[(native|linux|x86)([^-[:alnum:]_]|$)/ {print FILENAME":"FNR": "$0}' .gitlab-ci.yml)
+      bad=$(awk '/^[[:space:]]*tags:[[:space:]]*\[(native|nix|linux|x86)([^-[:alnum:]_]|$)/ {print FILENAME":"FNR": "$0}' .gitlab-ci.yml)
       if [ -n "$bad" ]; then echo "FAIL: protected-ref pipelines would run these on an unprotected runner (write the tag with the BUSBAR_POOL_SUFFIX suffix):"; echo "$bad"; exit 1; fi
       grep -q '^  BUSBAR_POOL_SUFFIX: ""' .gitlab-ci.yml || { echo 'FAIL: .gitlab-ci.yml does not declare the default BUSBAR_POOL_SUFFIX: "" under variables:'; exit 1; }
