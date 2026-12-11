@@ -1,10 +1,12 @@
 {
   "version": "1.6.0",
+  "description": "Single-binary LLM gateway",
   "homepage": "https://getbusbar.com",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
       "hash": "0000000000000000000000000000000000000000000000000000000000000000"
     }
-  }
+  },
+  "bin": "busbar.exe"
 }
