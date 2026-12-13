@@ -41,7 +41,9 @@ LC_ALL=C awk '
   function finish_job() {
     if (job_line && !job_timeout)
       report(job_line, "job must declare an explicit timeout of at least 3h")
-    job_line = job_indent = job_timeout = 0
+    if (job_line && !job_tags)
+      report(job_line, "job must declare an explicit non-empty tags list")
+    job_line = job_indent = job_timeout = job_tags = job_variables = 0
   }
   function anchor_name(s) {
     return substr(s, 2, match(s " ", /[[:space:]]/) - 2)
@@ -88,14 +90,14 @@ LC_ALL=C awk '
   function finish_list() {
     if (tag_list) {
       # Block entries have already been checked.
-      if (tag_value != "block") check_list(tag_value, tag_line)
+      if (!block_list) check_list(tag_value, tag_line)
       if (tag_anchor != "") sequence[tag_anchor] = saved_tags
     } else if (tag_anchor != "") {
       if (tag_value ~ /^\[/) sequence[tag_anchor] = tag_value
-      else if (tag_value == "block") sequence[tag_anchor] = saved_tags
+      else if (block_list) sequence[tag_anchor] = saved_tags
       else if (tag_value != "") scalar[tag_anchor] = tag_value
     }
-    tag_line = tag_list = flow = 0
+    tag_line = tag_list = flow = block_list = 0
     tag_value = tag_anchor = saved_tags = ""
   }
   BEGIN {
@@ -115,6 +117,8 @@ LC_ALL=C awk '
     if (s == "") next
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
+    if (s ~ /^(-[[:space:]]+)?\?([[:space:]:]|$)/)
+      report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
 
     if (tag_line) {
       if (flow) {
@@ -125,7 +129,7 @@ LC_ALL=C awk '
         }
         next
       }
-      if (indent >= tag_indent && s ~ /^-[[:space:]]/ && (tag_value == "" || tag_value == "block")) {
+      if (indent >= tag_indent && s ~ /^-[[:space:]]/ && tag_value == "") {
         item = trim(substr(s, 2))
         if (item ~ /^&[A-Za-z0-9_.-]+[[:space:]]/) {
           name = anchor_name(item)
@@ -133,12 +137,12 @@ LC_ALL=C awk '
           scalar[name] = item
         }
         if (tag_list) check_tag(item, NR)
-        if (tag_value == "") saved_tags = "[" item "]"
+        if (!block_list) saved_tags = "[" item "]"
         else saved_tags = substr(saved_tags, 1, length(saved_tags) - 1) "," item "]"
-        tag_value = "block"
+        block_list = 1
         next
       }
-      if (indent > tag_indent && tag_value == "" && s ~ /^\[/) {
+      if (indent > tag_indent && tag_value == "" && !block_list && s ~ /^\[/) {
         tag_value = saved_tags = s
         if (s ~ /\]$/) finish_list()
         else flow = 1
@@ -157,7 +161,7 @@ LC_ALL=C awk '
     }
     field = s
     sub(/^-[[:space:]]+/, "", field)
-    if (field ~ /^([!&]|\?[[:space:]])/ ||
+    if (field ~ /^[!&]/ ||
         field ~ /[{,][[:space:]]*[!&][^:]*:/)
       report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
     approved_suffix = rules && rule == 2 && indent > rule_indent &&
@@ -223,7 +227,7 @@ LC_ALL=C awk '
     } else if (s == field) {
       if (job_line && (!job_indent || indent < job_indent)) {
         job_indent = indent
-        job_timeout = 0
+        job_timeout = job_tags = 0
       }
       if (root_variables && (!variables_indent || indent < variables_indent))
         variables_indent = indent
@@ -235,6 +239,10 @@ LC_ALL=C awk '
         report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
     }
     if (key ~ /\\/) report(NR, "escaped YAML keys are unsupported")
+    if (job_variables && indent <= job_variables) job_variables = 0
+    job_property = job_line && s == field && indent == job_indent && indent > 0
+    if (job_property && key == "variables") job_variables = indent
+    in_job_variables = job_variables && indent > job_variables
     if (value ~ /^[|>][0-9+-]*$/) {
       block_scalar = 1
       block_indent = indent
@@ -244,19 +252,22 @@ LC_ALL=C awk '
       value = trim(substr(value, length(name) + 2))
     } else name = ""
     if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
-        value ~ /(^|[,{[:space:]])["\047]?(timeout|tags)["\047]?[[:space:]]*:/))
+        (!in_job_variables && !(job_property && key == "variables") &&
+         value ~ /(^|[,{[:space:]])["\047]?(timeout|tags)["\047]?[[:space:]]*:/)))
       report(NR, "CI policy fields must use block mappings")
-    if (key == "timeout") {
+    if (key == "timeout" && !in_job_variables) {
       duration = unquote(value)
       if (duration !~ /^([3-9]|[1-9][0-9]+)[[:space:]]*(h|hours?)$/)
         report(NR, "timeout must be written in hours and be at least 3h")
-      else if (job_line && s == field && indent == job_indent)
+      else if (job_property)
         job_timeout = 1
     }
-    if (key == "tags" || name != "") {
+    is_tags = key == "tags" && !in_job_variables
+    if (is_tags && job_property) job_tags = 1
+    if (is_tags || name != "") {
       tag_line = NR
       tag_indent = indent
-      tag_list = (key == "tags")
+      tag_list = is_tags
       tag_value = saved_tags = value
       tag_anchor = name
       flow = (value ~ /^\[/ && value !~ /\]$/)

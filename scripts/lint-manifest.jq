@@ -1,8 +1,14 @@
 def display: if type == "string" then .[:120] | @json else type end;
-def display_path: @json | .[1:-1];
-def reserved_device: split(".")[0] | ascii_downcase | test("\\A(con|prn|aux|nul|com[1-9]|lpt[1-9])\\z");
+def display_path:
+  @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
+    if .control == "\u2028" then "\\u2028"
+    elif .control == "\u2029" then "\\u2029"
+    else (.control | explode[0] - 128) as $offset |
+      "\\u00\("89"[($offset / 16 | floor):][:1])\("0123456789abcdef"[($offset % 16):][:1])"
+    end);
+def reserved_device: (split(".")[0] // "") | ascii_downcase | test("\\A(con|prn|aux|nul|com[1-9]|lpt[1-9])\\z");
 def path_segments: gsub("\\\\"; "/") | split("/");
-def reserved_path: path_segments | any((contains("$") | not) and reserved_device);
+def reserved_path: path_segments | any(reserved_device);
 def unknown_fields($allowed; $where):
   keys_unsorted[] as $key |
   select($allowed | index($key) == null) |
@@ -142,7 +148,7 @@ def is_regex:
   is_nonempty_str and (. as $pattern | try ("" | test($pattern) | true) catch false);
 def has_capture:
   # The empty alternative lets jq report the compiled capture slots without sample input.
-  ("|" + .) as $pattern | "" | match($pattern).captures | length > 0;
+  ("|" + .) as $pattern | "" | match($pattern).captures | any(.name == null or .name == "version");
 def check_checkver:
   if has("checkver") then
     .homepage as $homepage |
@@ -155,7 +161,8 @@ def check_checkver:
           ["jsonpath", "jp", "regex", "re", "xpath"][] as $key |
           select(has($key)) |
           if (if $key == "regex" or $key == "re" then
-                has("replace") as $replace | .[$key] | is_regex and ($replace or has_capture)
+                (.replace | type == "string" and length > 0) as $replace |
+                .[$key] | is_regex and ($replace or has_capture)
               else .[$key] | is_nonempty_str end) then empty
           else "checkver.\($key) must be a valid version extractor" end
         else "checkver requires a version extractor" end),
@@ -163,7 +170,7 @@ def check_checkver:
       (if has("replace") and (.replace | type) != "string" then "checkver.replace must be a string" else empty end)
     elif type == "string" then
       if . == "github" then
-        if ($homepage | type == "string" and test("\\Ahttps://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z")) then empty
+        if ($homepage | type == "string" and test("\\Ahttps://(www\\.)?github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z")) then empty
         else "checkver github shorthand requires a GitHub repository homepage" end
       elif (is_regex | not) then
         "checkver string must be a non-empty regex or github shorthand"
@@ -198,6 +205,9 @@ def check_autoupdate:
     else
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
       check_update_fields("autoupdate"),
+      (if ($manifest | has("url")) and any($manifest.architecture | objects | .[] | objects; .url != null) then
+        "autoupdate cannot mix root and architecture download URLs"
+       else empty end),
       (if ($manifest | has("url") or has("hash")) and (has("url") | not) then
         "missing root url under autoupdate"
        else empty end),

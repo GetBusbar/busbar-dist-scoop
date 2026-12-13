@@ -3,14 +3,42 @@
 set -u
 dir=${1:-bucket}
 command -v jq >/dev/null || { echo "FAIL: jq is not installed on this host"; exit 1; }
-display_filter='$path | @json | .[1:-1]'
+display_filter='$path | @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
+  if .control == "\u2028" then "\\u2028"
+  elif .control == "\u2029" then "\\u2029"
+  else (.control | explode[0] - 128) as $offset |
+    "\\u00\("89"[($offset / 16 | floor):][:1])\("0123456789abcdef"[($offset % 16):][:1])"
+  end)'
+export LC_ALL=C
+while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir=${dir%/}; done
 display_dir=$(jq -nr --arg path "$dir" "$display_filter")
+if [ -L "$dir" ]; then
+  printf '%s: symlinked bucket root not allowed\n' "$display_dir" >&2
+  exit 1
+fi
 if ! [ -d "$dir" ] || ! [ -r "$dir" ] || ! [ -x "$dir" ]; then
   printf '%s: expected a readable, searchable directory\n' "$display_dir" >&2
   exit 1
 fi
 filter="$(dirname "$0")/lint-manifest.jq"
 printf 'lint-manifests: %s, %s/\n' "$(jq --version)" "$display_dir"
+
+# Check collisions across the entire bucket, including across find batches.
+# Encode each name so newlines in filenames cannot split collision records.
+names=$(
+  for path in "${dir%/}"/* "${dir%/}"/.[!.]* "${dir%/}"/..?*; do
+    case $path in
+      (*.[Jj][Ss][Oo][Nn])
+        jq -nr --arg path "${path##*/}" "($display_filter) | ascii_downcase" || exit 1 ;;
+    esac
+  done
+) || exit 1
+if ! printf '%s\n' "$names" | DISPLAY_DIR="$display_dir" awk '
+  seen[$0]++ { print ENVIRON["DISPLAY_DIR"] ": case-colliding manifest names: " $0; failed = 1 }
+  END { exit failed }
+' >&2; then
+  exit 1
+fi
 
 # POSIX find propagates a failed invocation of -exec ... {} +. Pass paths
 # directly as arguments so even filenames containing newlines stay intact.
@@ -19,7 +47,7 @@ case $dir in
   *) scan=./$dir ;;
 esac
 scan=${scan%/}
-find -H "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
+find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
   base=$1
   dir=$2
   filter=$3
@@ -44,6 +72,8 @@ find -H "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
           fi
         elif [ "${rel#*/}" != "$rel" ]; then
           report "nested manifest not allowed"
+        elif case $rel in [!a-z0-9]*|*[!a-z0-9._-]*) true ;; *) false ;; esac; then
+          report "manifest filename must match [a-z0-9][a-z0-9._-]*.json"
         elif ! [ -f "$path" ] || ! [ -r "$path" ]; then
           report "manifest must be a readable regular file"
         else
