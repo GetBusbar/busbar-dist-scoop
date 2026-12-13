@@ -20,7 +20,9 @@ def is_nonempty_str: (type == "string") and test("\\S");
 def is_semver:
   (type == "string") and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
 def is_https_url:
-  (type == "string") and test("\\Ahttps://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?([/?#][^[:space:]]*)?\\z");
+  (type == "string") and
+  ([capture("\\Ahttps://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(?::(?<port>[0-9]+))?([/?#][^[:space:]]*)?\\z")][0] as $url |
+    $url != null and ($url.port == null or ($url.port | tonumber | . >= 1 and . <= 65535)));
 def is_sha256:
   (type == "string") and test("\\A[0-9a-f]{64}\\z");
 def bad_rel_path($seg_re):
@@ -43,7 +45,8 @@ def check_url($val; $where):
   elif ($val | type) == "array" then
     if ($val | length) == 0 then "url\($where) must not be empty"
     else
-      $val[] | if is_https_url then empty else "url\($where) must be an https:// URL: \(. | display)" end
+      (if ($val | length) != ($val | unique | length) then "duplicate url\($where)" else empty end),
+      ($val[] | if is_https_url then empty else "url\($where) must be an https:// URL: \(. | display)" end)
     end
   else
     "url\($where) must be an https:// URL string or array"
@@ -94,6 +97,15 @@ def check_bin_alias($where):
   else
     empty
   end;
+def bin_shim_names:
+  (if type == "array" then .[] else . end) |
+  (if type == "string" then path_segments | last
+   elif type == "array" then .[1] | strings
+   else empty end) |
+  ascii_downcase | sub("\\.exe\\z"; "");
+def check_bin_shims($names; $where):
+  if ($names | length) != ($names | unique | length) then "duplicate bin shim name\($where)"
+  else empty end;
 def check_bin($val; $where):
   if ($val | type) == "string" then
     if $val == "" then "missing bin\($where)"
@@ -101,7 +113,8 @@ def check_bin($val; $where):
   elif ($val | type) == "array" then
     if ($val | length) == 0 then "bin\($where) must be non-empty"
     else
-      $val[] |
+      check_bin_shims([$val | bin_shim_names]; $where),
+      ($val[] |
       if type == "string" then
         check_bin_target($where)
       elif type == "array" then
@@ -113,7 +126,7 @@ def check_bin($val; $where):
         end
       else
         "bin\($where) entries must be strings or [target, alias] pairs"
-      end
+      end)
     end
   else
     "bin\($where) must be a non-empty string or array"
@@ -146,8 +159,19 @@ def check_license:
   else
     "license must be a non-empty string or object"
   end;
+def has_oniguruma_syntax:
+  "\\\\[\\s\\S]" as $escape |
+  "\\\\[KRXhHO]" as $unsupported_escape |
+  "\\[:\\^?[A-Za-z]+:\\]" as $posix_class |
+  "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
+  # Consume escaped characters and character classes before checking quantifiers.
+  any(scan("\($escape)|\\[(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\($possessive)");
+    test("\\A(?:\($unsupported_escape)|\($possessive))\\z") or
+    (startswith("[") and any(scan("\($escape)|\($posix_class)");
+      test("\\A(?:\($unsupported_escape)|\($posix_class))\\z"))));
 def is_regex:
-  is_nonempty_str and (. as $pattern | try ("" | test($pattern) | true) catch false);
+  is_nonempty_str and (has_oniguruma_syntax | not) and
+  (. as $pattern | try ("" | test($pattern) | true) catch false);
 def has_capture:
   # The empty alternative lets jq report the compiled capture slots without sample input.
   ("|" + .) as $pattern | "" | match($pattern).captures | any(.name == null or .name == "version");
@@ -219,6 +243,9 @@ def check_autoupdate:
       (if ($manifest | has("url")) and any($manifest.architecture | objects | .[] | objects; .url != null) then
         "autoupdate cannot mix root and architecture download URLs"
        else empty end),
+      (if ($manifest | has("url")) and any($manifest.architecture | objects | .[] | objects; .hash != null) then
+        "autoupdate cannot mix a root download URL and architecture hashes"
+       else empty end),
       (if ($manifest | has("url") or has("hash")) and (has("url") | not) then
         "missing root url under autoupdate"
        else empty end),
@@ -238,6 +265,9 @@ def check_autoupdate:
             if type != "object" then "\($where) must be an object"
             else
               unknown_fields(["url", "hash", "extract_dir"]; $where),
+              (if ($manifest | has("url")) and has("url") then
+                "url under \($where) is ignored when the manifest has a root url"
+               else empty end),
               (if has("url") or
                   (try (($manifest.architecture[$arch].url != null) or
                         ($manifest.architecture[$arch] != null and $manifest.url != null)) catch false) then empty
@@ -269,7 +299,12 @@ def check_architecture:
             check_url_hash_pair({url: (if .url == null then $root.url else .url end),
                                  hash: (if .hash == null then $root.hash else .hash end)}; $where),
             check_extract_field(.; "extract_dir"; $where; "\\A[A-Za-z0-9._-]+\\z"),
-            (if has("bin") then check_bin(.bin; $where)
+            (if has("bin") then
+               check_bin(.bin; $where),
+               ([$root.bin | bin_shim_names] as $root_names |
+                if any(.bin | bin_shim_names; . as $name | $root_names | index($name) != null) then
+                  "duplicate bin shim name\($where)"
+                else empty end)
              elif ($root | has("bin") | not) then "missing bin\($where)"
              else empty end)
           end

@@ -43,7 +43,7 @@ LC_ALL=C awk '
       report(job_line, "job must declare an explicit timeout of at least 3h")
     if (job_line && !job_tags)
       report(job_line, "job must declare an explicit non-empty tags list")
-    job_line = job_indent = job_timeout = job_tags = job_variables = 0
+    job_line = job_indent = job_timeout = job_tags = 0
   }
   function anchor_name(s) {
     return substr(s, 2, match(s " ", /[[:space:]]/) - 2)
@@ -154,7 +154,8 @@ LC_ALL=C awk '
     if (!indent) {
       finish_job()
       root_variables = 0
-      variables_indent = 0
+      root_variable_indent = 0
+      variables_indent = -1
       workflow = (s ~ /^(workflow|"workflow"|\047workflow\047):[[:space:]]*$/)
       if (workflow && ++workflows != 1) report(NR, "duplicate workflow mapping")
       rules = 0
@@ -231,20 +232,19 @@ LC_ALL=C awk '
         job_indent = indent
         job_timeout = job_tags = 0
       }
-      if (root_variables && (!variables_indent || indent < variables_indent))
-        variables_indent = indent
+      if (root_variables && (!root_variable_indent || indent < root_variable_indent))
+        root_variable_indent = indent
     }
     if (key == "BUSBAR_POOL_SUFFIX") {
-      if (root_variables && s == field && indent == variables_indent && value == dq dq && !default_suffix)
+      if (root_variables && s == field && indent == root_variable_indent && value == dq dq && !default_suffix)
         default_suffix = 1
       else
         report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
     }
     if (key ~ /\\/) report(NR, "escaped YAML keys are unsupported")
-    if (job_variables && indent <= job_variables) job_variables = 0
     job_property = job_line && s == field && indent == job_indent && indent > 0
-    if (job_property && key == "variables") job_variables = indent
-    in_variables = (root_variables && indent > 0) || (job_variables && indent > job_variables)
+    if (indent <= variables_indent) variables_indent = -1
+    in_variables = variables_indent >= 0
     if (value ~ /^[|>][0-9+-]*$/) {
       block_scalar = 1
       block_indent = indent
@@ -253,8 +253,11 @@ LC_ALL=C awk '
       name = anchor_name(value)
       value = trim(substr(value, length(name) + 2))
     } else name = ""
+    variable_mapping = key == "variables" && (value == "" || value ~ /^\{/)
+    if (variable_mapping && !in_variables)
+      variables_indent = indent + length(s) - length(field)
     if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
-        (!in_variables && !(job_property && key == "variables") &&
+        (!in_variables && !variable_mapping &&
          value ~ /(^|[,{[:space:]])["\047]?(timeout|tags)["\047]?[[:space:]]*:/)))
       report(NR, "CI policy fields must use block mappings")
     if (key == "timeout" && !in_variables) {
