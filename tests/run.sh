@@ -180,6 +180,10 @@ reject control-version toplevel '.version = "1.\u0085.0"' 'version must be valid
 
 reject missing-array-hash toplevel '.url = [.url, "https://getbusbar.com/README.txt"]' "url and hash counts do not match"
 accept array-download toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash]'
+reject duplicate-download-url toplevel '.url = [.url, .url] | .hash = [.hash, ("1" * 64)]' "duplicate url"
+reject overflow-port toplevel '.url = "https://getbusbar.com:65536/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
+reject zero-port toplevel '.url = "https://getbusbar.com:0/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
+accept valid-ports toplevel '.url = ["https://getbusbar.com:443/busbar.zip", "https://getbusbar.com:8443/busbar.zip"] | .hash = [.hash, .hash]'
 accept inherited-download toplevel '.architecture = {"64bit":{"extract_dir":"bin"}}'
 accept inherited-url toplevel '.architecture = {"64bit":{"hash":.hash}}'
 accept inherited-hash toplevel '.architecture = {"64bit":{"url":.url}}'
@@ -212,6 +216,11 @@ reject checkver-false-captures toplevel '.checkver = "(?:x)[()]\\("' "checkver r
 reject checkver-url release-full '.checkver = .checkver.url' "checkver regex must contain a capturing group"
 reject checkver-empty release-full '.checkver = " "' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-invalid-regex release-full '.checkver = "["' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-oniguruma-escape toplevel '.checkver = "v\\K([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-possessive toplevel '.checkver = "v([0-9.]++)"' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-posix-class toplevel '.checkver = "v([[:alpha:]]+)"' "checkver string must be a non-empty regex or github shorthand"
+accept checkver-escaped-backslash toplevel '.checkver = "v\\\\K([0-9.]+)"'
+accept checkver-literal-plus toplevel '.checkver = "v([*+]+)\\++"'
 reject checkver-missing-extractor release-full 'del(.checkver.jsonpath)' "checkver requires a version extractor"
 reject checkver-empty-extractor release-full '.checkver.jsonpath = ""' "checkver.jsonpath must be a valid version extractor"
 reject checkver-missing-url release-full 'del(.checkver.url)' "checkver.url must be an https:// URL"
@@ -228,8 +237,10 @@ reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/READ
 accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]'
 reject arch-autoupdate-count release-full '.autoupdate.architecture["64bit"].url |= [., "https://getbusbar.com/$version/README.txt"]' "autoupdate url count does not match manifest url count under autoupdate.architecture.64bit"
 accept arch-autoupdate-singleton release-full '.autoupdate.architecture["64bit"].url |= [.]'
-accept inherited-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .autoupdate.architecture)'
+accept inherited-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .architecture["64bit"].hash, .autoupdate.architecture) | .architecture["64bit"].extract_dir = "bin"'
 reject mixed-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url' "autoupdate cannot mix root and architecture download URLs"
+reject autoupdate-arch-hash-override release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .autoupdate.architecture)' "autoupdate cannot mix a root download URL and architecture hashes"
+reject autoupdate-ignored-arch-url release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .architecture["64bit"].hash)' "url under autoupdate.architecture.64bit is ignored when the manifest has a root url"
 reject root-with-arch-template release-full '. += .architecture["64bit"] | del(.architecture)' "missing root url under autoupdate"
 reject arch-with-root-template release-full '.autoupdate.url = .autoupdate.architecture["64bit"].url | del(.autoupdate.architecture)' "missing url under autoupdate.architecture.64bit"
 reject empty-autoupdate release-full '.autoupdate = {}' "missing url under autoupdate.architecture.64bit"
@@ -253,8 +264,11 @@ reject reserved-nested-extract-directory toplevel '.extract_dir = "sub/prn.txt"'
 reject reserved-update-extract-directory release-full '.autoupdate.extract_dir = "NUL/$version"' "unsafe path in extract_dir under autoupdate"
 reject reserved-update-extract-stem release-full '.autoupdate.extract_dir = "sub/NUL.$version"' "unsafe path in extract_dir under autoupdate"
 accept non-reserved-shim toplevel '.bin = [["bin/COM10.exe", "AUXiliary"]]'
+reject duplicate-shim-target toplevel '.bin = ["bin/busbar.exe", "tools/busbar.exe"]' "duplicate bin shim name"
+reject duplicate-shim-alias toplevel '.bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar"]]' "duplicate bin shim name"
+reject duplicate-shim-architecture release-full '.architecture["64bit"].bin = [["tools/other.exe", "Busbar.EXE"]]' "duplicate bin shim name under architecture.64bit"
 
-fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + ("x" * 1000))]'
+fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + tostring + ("x" * 1000))]'
 expect_fail many-errors "... (11 additional errors omitted)" "$work"
 if printf '%s\n' "$out" | PREFIX="$work/many-errors/busbar.json: " awk '
   index($0, ENVIRON["PREFIX"]) == 1 {
@@ -271,6 +285,11 @@ fi
 
 policy="$root/scripts/check-ci-policy.sh"
 ci="$root/tests/fixtures/ci"
+if ! awk 'index($0, "/^[[:space:]]*timeout:[[:space:]]*[\"0-9]/") { found = 1 } END { exit found }' \
+  "$root/.gitlab-ci.yml"; then
+  echo "FAIL: .gitlab-ci.yml contains the old inline timeout check"
+  fail=1
+fi
 for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml" "$ci/allowed-tags.yml"; do
   if out=$(sh "$policy" "$config" 2>&1); then
     echo "ok: CI policy accepts ${config##*/}"
@@ -337,10 +356,17 @@ audit-example:
   variables:
     timeout: "30s"
     tags: "nix"
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+      variables:
+        timeout: "30s"
+        tags: "nix"
+    - if: '$CI_COMMIT_TAG'
+      variables: {timeout: "30s", tags: "nix"}
   script: echo ok
 EOF_YAML
 if ! out=$(sh "$policy" "$work/variable-keywords.yml" 2>&1); then
-  echo "FAIL: job variables named timeout and tags must be accepted: $out"
+  echo "FAIL: job and rule variables named timeout and tags must be accepted: $out"
   fail=1
 fi
 policy_job flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
@@ -351,6 +377,23 @@ policy_job block-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variable
   timeout: 3h
   variables:
     BUSBAR_POOL_SUFFIX: ""
+EOF_YAML
+policy_job rule-block-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+  timeout: 3h
+  tags: [nix-protected]
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+      variables:
+        BUSBAR_POOL_SUFFIX: ""
+  script: echo ok
+EOF_YAML
+policy_job rule-flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+  timeout: 3h
+  tags: [nix-protected]
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+      variables: {BUSBAR_POOL_SUFFIX: ""}
+  script: echo ok
 EOF_YAML
 policy_job tagged-key "YAML mapping keys must not use tags, anchors" <<'EOF_YAML'
   !!str timeout: 3h
