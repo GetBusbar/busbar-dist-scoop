@@ -175,6 +175,69 @@ def is_regex:
 def has_capture:
   # The empty alternative lets jq report the compiled capture slots without sample input.
   ("|" + .) as $pattern | "" | match($pattern).captures | any(.name == null or .name == "version");
+
+def xpath_name: "[\\p{L}_][\\p{L}\\p{M}\\p{N}_.\u00b7\u203f\u2040-]*";
+def xpath_qname: xpath_name + "(?::" + xpath_name + ")?";
+def xpath_tokens:
+  "[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+" as $number |
+  xpath_qname as $name |
+  " +|'[^']*'|\"[^\"]*\"|\\$\($name)|\($name)(?::\\*)?|\($number)|//|\\.\\.|::|!=|<=|>=|[][()/.,@*|=<>+\\-]" as $token |
+  [scan($token)] as $tokens |
+  if ($tokens | join("")) == . then $tokens | map(select(startswith(" ") | not))
+  else error("invalid XPath token") end;
+
+# Each parser consumes tokens and returns the unparsed suffix.
+def xpath_take($token):
+  if .[0] == $token then .[1:] else error("expected XPath token") end;
+def xpath_node_type:
+  . == "node" or . == "text" or . == "comment" or . == "processing-instruction";
+def xpath_expr:
+  def predicates:
+    if .[0] == "[" then
+      .[1:] | xpath_expr | xpath_take("]") | predicates
+    else . end;
+  def node_test:
+    if .[1] == "(" and (.[0] | xpath_node_type) then
+      if .[0] == "processing-instruction" and (.[2] // "" | test("\\A['\"]")) then
+        .[3:] | xpath_take(")")
+      else .[2:] | xpath_take(")") end
+    elif .[0] == "*" or (.[0] // "" | test("\\A(?:\(xpath_qname)|\(xpath_name):\\*)\\z")) then .[1:]
+    else error("expected XPath node test") end;
+  def step:
+    if .[0] == "." or .[0] == ".." then .[1:]
+    else
+      (if .[0] == "@" then .[1:]
+       elif .[1] == "::" then
+         if .[0] | IN("ancestor", "ancestor-or-self", "attribute", "child", "descendant",
+                      "descendant-or-self", "following", "following-sibling", "namespace",
+                      "parent", "preceding", "preceding-sibling", "self")
+         then .[2:] else error("unknown XPath axis") end
+       else . end) |
+      node_test | predicates
+    end;
+  def path_tail:
+    if .[0] == "/" or .[0] == "//" then .[1:] | step | path_tail else . end;
+  def args:
+    xpath_expr | if .[0] == "," then .[1:] | args else . end;
+  def operand:
+    if .[0] == "-" then .[1:] | operand
+    elif .[0] == "/" then
+      .[1:] | if .[0] | IN(null, ")", "]", ",", "|", "=", "!=", "<", ">", "<=", ">=", "+", "-")
+              then . else step | path_tail end
+    elif .[0] == "//" then .[1:] | step | path_tail
+    elif .[0] == "(" then .[1:] | xpath_expr | xpath_take(")") | predicates | path_tail
+    elif (.[0] // "" | test("\\A(?:['\"$0-9]|\\.[0-9])")) then .[1:] | predicates | path_tail
+    elif .[1] == "(" and (.[0] | (xpath_node_type | not) and test("\\A\(xpath_qname)\\z")) then
+      .[2:] | (if .[0] == ")" then . else args end) | xpath_take(")") | predicates | path_tail
+    else step | path_tail end;
+  def binary_tail:
+    if .[0] | IN("or", "and", "=", "!=", "<", ">", "<=", ">=", "+", "-", "*", "div", "mod", "|")
+    then .[1:] | operand | binary_tail else . end;
+  operand | binary_tail;
+def is_xpath:
+  is_nonempty_str and (test("[[:cntrl:]]") | not) and
+  (try (xpath_tokens | xpath_expr | length == 0) catch false);
+
 def check_checkver:
   if has("checkver") then
     .homepage as $homepage |
@@ -189,6 +252,7 @@ def check_checkver:
           if (if $key == "regex" or $key == "re" then
                 (.replace | type == "string" and length > 0) as $replace |
                 .[$key] | is_regex and ($replace or has_capture)
+              elif $key == "xpath" then .[$key] | is_xpath
               else .[$key] | is_nonempty_str end) then empty
           else "checkver.\($key) must be a valid version extractor" end
         else "checkver requires a version extractor" end),
@@ -210,15 +274,23 @@ def check_checkver:
     else "checkver must be a string or object" end
   else empty end;
 
+def is_hash_regex_template:
+  is_nonempty_str and
+  (gsub("\\$(?:sha256|sha512|sha1|md5|checksum|base64|baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]+|[1-9])(?![A-Za-z0-9_])"; "x") | is_regex);
 def check_update_hash($where):
   if type != "object" then "\($where) must be an object"
   else
     unknown_fields(["url", "mode", "regex", "find", "jsonpath", "jp", "xpath"]; $where),
     (if has("url") and (.url | is_https_url | not) then "\($where).url must be an https:// URL" else empty end),
     ((keys_unsorted[] | select(. == "mode" or . == "regex" or . == "find" or . == "jsonpath" or . == "jp" or . == "xpath")) as $key |
-      if (.[$key] | is_nonempty_str) then empty else "\($where).\($key) must be a non-empty string" end)
+      if $key == "regex" or $key == "find" then
+        if (.[$key] | is_hash_regex_template) then empty
+        else "\($where).\($key) must be a valid Scoop regex template" end
+      elif (.[$key] | is_nonempty_str) then empty
+      else "\($where).\($key) must be a non-empty string" end)
   end;
-def check_update_fields($where; $manifest_url):
+def check_update_fields($where; $target):
+  ($target.url) as $manifest_url |
   (if has("url") then
     check_url(.url; " under \($where)"),
     (.url | if type == "array" then .[] else . end |
@@ -231,6 +303,9 @@ def check_update_fields($where; $manifest_url):
     else empty end)
   else empty end),
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
+  (if has("extract_dir") and ($target | has("extract_dir") | not) then
+    "extract_dir under \($where) requires extract_dir at the corresponding manifest scope"
+  else empty end),
   (if has("hash") then .hash | check_update_hash("\($where).hash") else empty end);
 def check_autoupdate:
   if has("autoupdate") then
@@ -239,7 +314,7 @@ def check_autoupdate:
     if type != "object" then "autoupdate must be an object"
     else
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
-      check_update_fields("autoupdate"; $manifest.url),
+      check_update_fields("autoupdate"; $manifest),
       (if ($manifest | has("url")) and any($manifest.architecture | objects | .[] | objects; .url != null) then
         "autoupdate cannot mix root and architecture download URLs"
        else empty end),
@@ -272,7 +347,7 @@ def check_autoupdate:
                   (try (($manifest.architecture[$arch].url != null) or
                         ($manifest.architecture[$arch] != null and $manifest.url != null)) catch false) then empty
                else "missing url under \($where)" end),
-              check_update_fields($where; ($manifest.architecture | objects | .[$arch] | objects | .url) // null)
+              check_update_fields($where; ($manifest.architecture | objects | .[$arch] | objects) // {})
             end)
         end
       else empty end)
@@ -300,11 +375,7 @@ def check_architecture:
                                  hash: (if .hash == null then $root.hash else .hash end)}; $where),
             check_extract_field(.; "extract_dir"; $where; "\\A[A-Za-z0-9._-]+\\z"),
             (if has("bin") then
-               check_bin(.bin; $where),
-               ([$root.bin | bin_shim_names] as $root_names |
-                if any(.bin | bin_shim_names; . as $name | $root_names | index($name) != null) then
-                  "duplicate bin shim name\($where)"
-                else empty end)
+               check_bin(.bin; $where)
              elif ($root | has("bin") | not) then "missing bin\($where)"
              else empty end)
           end

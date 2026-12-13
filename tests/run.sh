@@ -231,6 +231,17 @@ reject checkver-replace-without-regex release-full '.checkver.replace = "$1"' "c
 reject checkver-object-no-capture release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)"' "checkver.re must be a valid version extractor"
 reject checkver-object-empty-replace release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)" | .checkver.replace = ""' "checkver.re must be a valid version extractor"
 accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver.regex = "[0-9.]+" | .checkver.replace = "$0"'
+accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/rss/channel/item[1]/title"'
+accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@stable=\"true\"]/version/text()"'
+accept xpath-function release-full 'del(.checkver.jsonpath) | .checkver.xpath = "string(//tag[1])"'
+accept xpath-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//child::ns:release[contains(@name, \"[]()\") and position() <= 2]/@version"'
+for xpath in '//tag[1' '//tag]' 'string(//tag' '//tag)' '//tag[@name="release]' \
+    '//tag[]' '//tag/' '//tag//' '//tag[1 and]' '//tag !=' '//tag |' \
+    '//child:::tag' '//bogus::tag' '//bad%name' '//ns:1tag'; do
+  reject invalid-xpath release-full "del(.checkver.jsonpath) | .checkver.xpath = $(jq -n --arg xpath "$xpath" '$xpath')" \
+    "checkver.xpath must be a valid version extractor"
+done
+reject xpath-control release-full '.checkver.xpath = "//tag[\u00011]"' "checkver.xpath must be a valid version extractor"
 
 accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
 reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
@@ -253,6 +264,14 @@ reject missing-autoupdate-arch-url release-full '.autoupdate.architecture["64bit
 reject unversioned-update release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/zip"' 'url under autoupdate.architecture.64bit must contain the $version placeholder'
 reject invalid-update-hash release-full '.autoupdate.hash = []' "autoupdate.hash must be an object"
 reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "autoupdate.hash.mode must be a non-empty string"
+accept update-hash-regex release-full '.autoupdate.hash.regex = "^$sha256\\s+\\*?$basename$"'
+accept update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "(?:$sha512|$sha1|$md5):$url/$version/$matchHead/$match1/$1/$9$"'
+reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
+reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
+accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
+accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"'
+reject root-update-extract-wrong-scope release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate requires extract_dir at the corresponding manifest scope"
+reject arch-update-extract-wrong-scope release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"' "extract_dir under autoupdate.architecture.64bit requires extract_dir at the corresponding manifest scope"
 reject invalid-update-url release-full '.autoupdate.architecture["64bit"].url |= sub("https"; "http")' "url under autoupdate.architecture.64bit must be an https:// URL"
 
 reject reserved-alias toplevel '.bin = [["busbar.exe", "cOn"], ["busbar.exe", "Lpt9.txt"]]' "reserved Windows device name in bin alias:"
@@ -266,7 +285,8 @@ reject reserved-update-extract-stem release-full '.autoupdate.extract_dir = "sub
 accept non-reserved-shim toplevel '.bin = [["bin/COM10.exe", "AUXiliary"]]'
 reject duplicate-shim-target toplevel '.bin = ["bin/busbar.exe", "tools/busbar.exe"]' "duplicate bin shim name"
 reject duplicate-shim-alias toplevel '.bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar"]]' "duplicate bin shim name"
-reject duplicate-shim-architecture release-full '.architecture["64bit"].bin = [["tools/other.exe", "Busbar.EXE"]]' "duplicate bin shim name under architecture.64bit"
+accept override-shim-architecture release-full '.architecture["64bit"].bin = [["tools/other.exe", "Busbar.EXE"]]'
+reject duplicate-shim-architecture release-full '.architecture["64bit"].bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar.EXE"]]' "duplicate bin shim name under architecture.64bit"
 
 fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + tostring + ("x" * 1000))]'
 expect_fail many-errors "... (11 additional errors omitted)" "$work"
@@ -456,6 +476,11 @@ awk '!/variables: \{BUSBAR_POOL_SUFFIX:/' "$ci/allowed-tags.yml" > "$work/workfl
 expect_policy_fail "$work/workflow-no-suffix.yml" "workflow.rules must assign the protected runner suffix"
 awk '/- if:.*CI_COMMIT_REF_PROTECTED/ { print "    - if: '\''$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\''" } { print }' "$ci/allowed-tags.yml" > "$work/workflow-fallback-first.yml"
 expect_policy_fail "$work/workflow-fallback-first.yml" "incorrect workflow.rules routing or rule order"
+for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml"; do
+  without_web="$work/no-web-${config##*/}"
+  awk '!/^[[:space:]]*- if: .\$CI_PIPELINE_SOURCE == "web".$/' "$config" > "$without_web" || exit 1
+  expect_policy_fail "$without_web" "workflow.rules must contain the complete ordered routing rules"
+done
 
 # Exercise the streaming ceiling and curl status without contacting the release host.
 mkdir "$work/download" "$work/mock-bin" || exit 1
