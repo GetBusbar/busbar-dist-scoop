@@ -219,6 +219,8 @@ LC_ALL=C awk '
       value = trim(substr(field, RSTART + RLENGTH))
     }
     if (!indent) {
+      if (key == "include")
+        report(NR, "include is not allowed in this repository\047s CI config")
       if (key !~ reserved && key !~ /^\./) job_line = NR
       if (key == "variables") {
         if (++variable_maps != 1) report(NR, "duplicate top-level variables mapping")
@@ -242,7 +244,7 @@ LC_ALL=C awk '
     if (job_variables && indent <= job_variables) job_variables = 0
     job_property = job_line && s == field && indent == job_indent && indent > 0
     if (job_property && key == "variables") job_variables = indent
-    in_job_variables = job_variables && indent > job_variables
+    in_variables = (root_variables && indent > 0) || (job_variables && indent > job_variables)
     if (value ~ /^[|>][0-9+-]*$/) {
       block_scalar = 1
       block_indent = indent
@@ -252,17 +254,17 @@ LC_ALL=C awk '
       value = trim(substr(value, length(name) + 2))
     } else name = ""
     if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
-        (!in_job_variables && !(job_property && key == "variables") &&
+        (!in_variables && !(job_property && key == "variables") &&
          value ~ /(^|[,{[:space:]])["\047]?(timeout|tags)["\047]?[[:space:]]*:/)))
       report(NR, "CI policy fields must use block mappings")
-    if (key == "timeout" && !in_job_variables) {
+    if (key == "timeout" && !in_variables) {
       duration = unquote(value)
       if (duration !~ /^([3-9]|[1-9][0-9]+)[[:space:]]*(h|hours?)$/)
         report(NR, "timeout must be written in hours and be at least 3h")
       else if (job_property)
         job_timeout = 1
     }
-    is_tags = key == "tags" && !in_job_variables
+    is_tags = key == "tags" && !in_variables
     if (is_tags && job_property) job_tags = 1
     if (is_tags || name != "") {
       tag_line = NR

@@ -1,11 +1,12 @@
-def display: if type == "string" then .[:120] | @json else type end;
-def display_path:
-  @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
+def escape_display_controls:
+  gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
     if .control == "\u2028" then "\\u2028"
     elif .control == "\u2029" then "\\u2029"
     else (.control | explode[0] - 128) as $offset |
       "\\u00\("89"[($offset / 16 | floor):][:1])\("0123456789abcdef"[($offset % 16):][:1])"
     end);
+def display: if type == "string" then .[:120] | @json | escape_display_controls else type end;
+def display_path: @json | escape_display_controls | .[1:-1];
 def reserved_device: (split(".")[0] // "") | ascii_downcase | test("\\A(con|prn|aux|nul|com[1-9]|lpt[1-9])\\z");
 def path_segments: gsub("\\\\"; "/") | split("/");
 def reserved_path: path_segments | any(reserved_device);
@@ -59,15 +60,16 @@ def check_hash($val; $where):
   else
     "hash\($where) must be a 64-char lowercase hex sha256 string or array"
   end;
+def download_count: if type == "array" then length else 1 end;
 def check_url_hash_pair($o; $where):
   (if ($o | has("url")) and ($o.url != null) and ($o.url != "") then check_url($o.url; $where) else "missing url\($where)" end),
   (if ($o | has("hash")) and ($o.hash != null) and ($o.hash != "") then check_hash($o.hash; $where) else "missing hash\($where)" end),
   (if ($o | has("url")) and ($o | has("hash"))
       and ((($o.url | type) == "string") or (($o.url | type) == "array"))
       and ((($o.hash | type) == "string") or (($o.hash | type) == "array")) then
-    (if ($o.url | type) == "array" then ($o.url | length) else 1 end) as $uc |
-    (if ($o.hash | type) == "array" then ($o.hash | length) else 1 end) as $hc |
-    if $uc != $hc then "url and hash counts do not match\($where)" else empty end
+    if ($o.url | download_count) != ($o.hash | download_count) then
+      "url and hash counts do not match\($where)"
+    else empty end
   else empty end);
 def check_bin_target($where):
   if type == "string" and reserved_path then
@@ -167,7 +169,11 @@ def check_checkver:
           else "checkver.\($key) must be a valid version extractor" end
         else "checkver requires a version extractor" end),
       (if has("reverse") and (.reverse | type) != "boolean" then "checkver.reverse must be a boolean" else empty end),
-      (if has("replace") and (.replace | type) != "string" then "checkver.replace must be a string" else empty end)
+      (if has("replace") and (.replace | type) != "string" then
+        "checkver.replace must be a string"
+      elif (.replace | type == "string" and length > 0) and (has("regex") or has("re") | not) then
+        "checkver.replace requires regex or re"
+      else empty end)
     elif type == "string" then
       if . == "github" then
         if ($homepage | type == "string" and test("\\Ahttps://(www\\.)?github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z")) then empty
@@ -188,12 +194,17 @@ def check_update_hash($where):
     ((keys_unsorted[] | select(. == "mode" or . == "regex" or . == "find" or . == "jsonpath" or . == "jp" or . == "xpath")) as $key |
       if (.[$key] | is_nonempty_str) then empty else "\($where).\($key) must be a non-empty string" end)
   end;
-def check_update_fields($where):
+def check_update_fields($where; $manifest_url):
   (if has("url") then
     check_url(.url; " under \($where)"),
     (.url | if type == "array" then .[] else . end |
       select(is_https_url and (test("\\$version(?![A-Za-z0-9_])") | not)) |
-      "url under \($where) must contain the $version placeholder")
+      "url under \($where) must contain the $version placeholder"),
+    (if ($manifest_url | type == "string" or type == "array") and
+        (.url | type == "string" or type == "array") and
+        (.url | download_count) != ($manifest_url | download_count) then
+      "autoupdate url count does not match manifest url count under \($where)"
+    else empty end)
   else empty end),
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
   (if has("hash") then .hash | check_update_hash("\($where).hash") else empty end);
@@ -204,7 +215,7 @@ def check_autoupdate:
     if type != "object" then "autoupdate must be an object"
     else
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
-      check_update_fields("autoupdate"),
+      check_update_fields("autoupdate"; $manifest.url),
       (if ($manifest | has("url")) and any($manifest.architecture | objects | .[] | objects; .url != null) then
         "autoupdate cannot mix root and architecture download URLs"
        else empty end),
@@ -231,7 +242,7 @@ def check_autoupdate:
                   (try (($manifest.architecture[$arch].url != null) or
                         ($manifest.architecture[$arch] != null and $manifest.url != null)) catch false) then empty
                else "missing url under \($where)" end),
-              check_update_fields($where)
+              check_update_fields($where; ($manifest.architecture | objects | .[$arch] | objects | .url) // null)
             end)
         end
       else empty end)
