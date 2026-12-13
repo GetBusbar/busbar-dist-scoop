@@ -95,7 +95,7 @@ ln -s missing.json "$work/dangling/busbar.json" || exit 1
 ln -s "$fx/toplevel" "$work/directory-link/windows" || exit 1
 ln -s "$fx/toplevel/busbar.json" "$work/manifest-link/busbar.json" || exit 1
 ln -s "$fx/toplevel" "$work/bucket-link" || exit 1
-for suffix in '' / //; do
+for suffix in '' / // /. /./ /././; do
   if out=$(sh "$lint" "$work/bucket-link$suffix" 2>&1) ||
     ! printf '%s\n' "$out" | grep -Fxq "$work/bucket-link: symlinked bucket root not allowed"; then
     echo "FAIL: symlinked bucket root must be refused: $out"
@@ -113,6 +113,15 @@ else
 fi
 expect_fail dangling "dangling manifest symlink" "$work"
 expect_fail manifest-link "symlinked manifest not allowed" "$work"
+mkdir "$work/reserved-filename" || exit 1
+for name in nul.json com9.busbar.json; do
+  cp "$fx/toplevel/busbar.json" "$work/reserved-filename/$name" || exit 1
+  if out=$(sh "$lint" "$work/reserved-filename" 2>&1) ||
+    ! printf '%s\n' "$out" | grep -Fxq "$work/reserved-filename/$name: reserved Windows device name in manifest filename"; then
+    echo "FAIL: reserved manifest filename $name must be refused: $out"
+    fail=1
+  fi
+done
 mkdir "$work/uppercase" "$work/control-path" || exit 1
 cp "$fx/toplevel/busbar.json" "$work/uppercase/busbar.JSON" || exit 1
 if out=$(sh "$lint" "$work/uppercase" 2>&1) ||
@@ -167,6 +176,7 @@ for invalid in missing not-a-directory; do
 done
 reject scalar-root toplevel '42' "manifest root must be a JSON object"
 reject array-root toplevel '[.]' "manifest root must be a JSON object"
+reject control-version toplevel '.version = "1.\u0085.0"' 'version must be valid semver: "1.\u0085.0"'
 
 reject missing-array-hash toplevel '.url = [.url, "https://getbusbar.com/README.txt"]' "url and hash counts do not match"
 accept array-download toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash]'
@@ -208,11 +218,16 @@ reject checkver-missing-url release-full 'del(.checkver.url)' "checkver.url must
 reject checkver-plaintext release-full '.checkver.url |= sub("https"; "http")' "checkver.url must be an https:// URL"
 reject checkver-reverse release-full '.checkver.reverse = []' "checkver.reverse must be a boolean"
 reject checkver-replace release-full '.checkver.replace = {}' "checkver.replace must be a string"
+reject checkver-replace-without-regex release-full '.checkver.replace = "$1"' "checkver.replace requires regex or re"
 reject checkver-object-no-capture release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)"' "checkver.re must be a valid version extractor"
 reject checkver-object-empty-replace release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)" | .checkver.replace = ""' "checkver.re must be a valid version extractor"
 accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver.regex = "[0-9.]+" | .checkver.replace = "$0"'
 
 accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
+reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
+accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]'
+reject arch-autoupdate-count release-full '.autoupdate.architecture["64bit"].url |= [., "https://getbusbar.com/$version/README.txt"]' "autoupdate url count does not match manifest url count under autoupdate.architecture.64bit"
+accept arch-autoupdate-singleton release-full '.autoupdate.architecture["64bit"].url |= [.]'
 accept inherited-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .autoupdate.architecture)'
 reject mixed-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url' "autoupdate cannot mix root and architecture download URLs"
 reject root-with-arch-template release-full '. += .architecture["64bit"] | del(.architecture)' "missing root url under autoupdate"
@@ -378,6 +393,19 @@ audit-example:
   tags: *shared_runners
 EOF_YAML
 expect_policy_fail "$work/alias-tags.yml" "unprotected runner tag nix"
+
+{
+  cat "$ci/allowed-tags.yml"
+  printf '\n"include":\n  - local: jobs.yml\n'
+} > "$work/include.yml" || exit 1
+expect_policy_fail "$work/include.yml" "include is not allowed in this repository's CI config"
+
+awk '{ print } /^variables:$/ { print "  timeout: \"30s\"\n  tags: \"nix\"" }' \
+  "$ci/allowed-tags.yml" > "$work/root-variable-keywords.yml" || exit 1
+if ! out=$(sh "$policy" "$work/root-variable-keywords.yml" 2>&1); then
+  echo "FAIL: top-level variables named timeout and tags must be accepted: $out"
+  fail=1
+fi
 
 awk '{ sub(/ \|\| \$CI_PIPELINE_SOURCE/, " \&\& $CI_PIPELINE_SOURCE"); print }' "$ci/allowed-tags.yml" > "$work/workflow-and.yml"
 expect_policy_fail "$work/workflow-and.yml" "incorrect workflow.rules routing or rule order"

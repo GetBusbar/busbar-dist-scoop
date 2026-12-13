@@ -10,7 +10,14 @@ display_filter='$path | @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\
     "\\u00\("89"[($offset / 16 | floor):][:1])\("0123456789abcdef"[($offset % 16):][:1])"
   end)'
 export LC_ALL=C
-while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir=${dir%/}; done
+while :; do
+  case $dir in
+    /) break ;;
+    */) dir=${dir%/} ;;
+    */.) dir=${dir%/.}; dir=${dir:-/} ;;
+    *) break ;;
+  esac
+done
 display_dir=$(jq -nr --arg path "$dir" "$display_filter")
 if [ -L "$dir" ]; then
   printf '%s: symlinked bucket root not allowed\n' "$display_dir" >&2
@@ -74,6 +81,8 @@ find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
           report "nested manifest not allowed"
         elif case $rel in [!a-z0-9]*|*[!a-z0-9._-]*) true ;; *) false ;; esac; then
           report "manifest filename must match [a-z0-9][a-z0-9._-]*.json"
+        elif case ${rel%%.*} in con|prn|aux|nul|com[1-9]|lpt[1-9]) true ;; *) false ;; esac; then
+          report "reserved Windows device name in manifest filename"
         elif ! [ -f "$path" ] || ! [ -r "$path" ]; then
           report "manifest must be a readable regular file"
         else
