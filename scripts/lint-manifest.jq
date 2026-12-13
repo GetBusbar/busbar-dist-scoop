@@ -1,5 +1,8 @@
 def display: if type == "string" then .[:120] | @json else type end;
+def display_path: @json | .[1:-1];
 def reserved_device: split(".")[0] | ascii_downcase | test("\\A(con|prn|aux|nul|com[1-9]|lpt[1-9])\\z");
+def path_segments: gsub("\\\\"; "/") | split("/");
+def reserved_path: path_segments | any((contains("$") | not) and reserved_device);
 def unknown_fields($allowed; $where):
   keys_unsorted[] as $key |
   select($allowed | index($key) == null) |
@@ -20,7 +23,8 @@ def bad_rel_path($seg_re):
   or test("[\\\\/]\\z")
   or contains(":")
   or test("[\\x00-\\x1f\\x7f]")
-  or (split("/") | map(split("\\")) | flatten | any(. == "" or . == "." or . == ".." or (test($seg_re) | not)));
+  or (path_segments | any(. == "" or . == "." or . == ".." or (test($seg_re) | not)))
+  or reserved_path;
 def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
 def bad_template_rel_path: bad_rel_path("\\A[A-Za-z0-9._$-]+\\z");
 def disallowed_bin_names:
@@ -60,14 +64,13 @@ def check_url_hash_pair($o; $where):
     if $uc != $hc then "url and hash counts do not match\($where)" else empty end
   else empty end);
 def check_bin_target($where):
-  if bad_strict_rel_path then
-    "unsafe path in bin\($where): \(. | display)"
-  elif (split("/") | map(split("\\")) | flatten | last | reserved_device) then
+  if type == "string" and reserved_path then
     "reserved Windows device name in bin\($where): \(. | display)"
-
+  elif bad_strict_rel_path then
+    "unsafe path in bin\($where): \(. | display)"
   elif (test("\\.exe\\z") | not) then
     "unexpected executable in bin\($where) (must be a lowercase .exe): \(. | display)"
-  elif ((split("/") | map(split("\\")) | flatten | last | ascii_downcase) as $base | (disallowed_bin_names | index($base) != null)) then
+  elif ((path_segments | last | ascii_downcase) as $base | (disallowed_bin_names | index($base) != null)) then
     "disallowed system executable in bin\($where): \(. | display)"
   else
     empty
@@ -137,8 +140,12 @@ def check_license:
   end;
 def is_regex:
   is_nonempty_str and (. as $pattern | try ("" | test($pattern) | true) catch false);
+def has_capture:
+  # The empty alternative lets jq report the compiled capture slots without sample input.
+  ("|" + .) as $pattern | "" | match($pattern).captures | length > 0;
 def check_checkver:
   if has("checkver") then
+    .homepage as $homepage |
     .checkver |
     if type == "object" then
       unknown_fields(["url", "jsonpath", "regex", "re", "jp", "xpath", "reverse", "replace"]; "checkver"),
@@ -147,15 +154,21 @@ def check_checkver:
         if any(["jsonpath", "jp", "regex", "re", "xpath"][]; . as $key | $check | has($key)) then
           ["jsonpath", "jp", "regex", "re", "xpath"][] as $key |
           select(has($key)) |
-          if (if $key == "regex" or $key == "re" then .[$key] | is_regex
+          if (if $key == "regex" or $key == "re" then
+                has("replace") as $replace | .[$key] | is_regex and ($replace or has_capture)
               else .[$key] | is_nonempty_str end) then empty
           else "checkver.\($key) must be a valid version extractor" end
         else "checkver requires a version extractor" end),
       (if has("reverse") and (.reverse | type) != "boolean" then "checkver.reverse must be a boolean" else empty end),
       (if has("replace") and (.replace | type) != "string" then "checkver.replace must be a string" else empty end)
     elif type == "string" then
-      if contains("://") or (is_regex | not) then
+      if . == "github" then
+        if ($homepage | type == "string" and test("\\Ahttps://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z")) then empty
+        else "checkver github shorthand requires a GitHub repository homepage" end
+      elif (is_regex | not) then
         "checkver string must be a non-empty regex or github shorthand"
+      elif (has_capture | not) then
+        "checkver regex must contain a capturing group"
       else empty end
     else "checkver must be a string or object" end
   else empty end;
@@ -179,13 +192,21 @@ def check_update_fields($where):
   (if has("hash") then .hash | check_update_hash("\($where).hash") else empty end);
 def check_autoupdate:
   if has("autoupdate") then
+    . as $manifest |
     .autoupdate |
     if type != "object" then "autoupdate must be an object"
     else
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
       check_update_fields("autoupdate"),
-      (if has("url") or (try (.architecture["64bit"] | type == "object" and has("url")) catch false) then empty
-       else "autoupdate requires a URL template at root or architecture.64bit" end),
+      (if ($manifest | has("url") or has("hash")) and (has("url") | not) then
+        "missing root url under autoupdate"
+       else empty end),
+      (. as $update |
+        $manifest.architecture | objects | to_entries[] | select(.key | valid_arch) |
+        select(.value | type == "object" and .url != null) |
+        .key as $arch |
+        select(([$update.architecture | objects | .[$arch] | objects | select(has("url"))] | length) == 0) |
+        "missing url under autoupdate.architecture.\($arch)"),
       (if has("architecture") then
         .architecture |
         if type != "object" or length == 0 then "autoupdate.architecture must be a non-empty object"
@@ -196,7 +217,10 @@ def check_autoupdate:
             if type != "object" then "\($where) must be an object"
             else
               unknown_fields(["url", "hash", "extract_dir"]; $where),
-              (if has("url") then empty else "missing url under \($where)" end),
+              (if has("url") or
+                  (try (($manifest.architecture[$arch].url != null) or
+                        ($manifest.architecture[$arch] != null and $manifest.url != null)) catch false) then empty
+               else "missing url under \($where)" end),
               check_update_fields($where)
             end)
         end
@@ -269,9 +293,10 @@ def problems:
 (try reduce problems as $problem ({count: 0, lines: []};
   .count += 1 | if .count <= 50 then .lines += [$problem] else . end)
  catch ("" | halt_error(6))) |
-if .count == 0 then "ok: \($file)"
+($file | display_path) as $path |
+if .count == 0 then "ok: \($path)"
 else
-  (.lines[] | "\($file): \(.)"),
-  (if .count > 50 then "\($file): ... (\(.count - 50) additional errors omitted)" else empty end),
+  (.lines[] | "\($path): \(.)"),
+  (if .count > 50 then "\($path): ... (\(.count - 50) additional errors omitted)" else empty end),
   ("" | halt_error(1))
 end
