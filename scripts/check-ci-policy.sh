@@ -107,7 +107,8 @@ LC_ALL=C awk '
     branch = "$CI_COMMIT_BRANCH==$CI_DEFAULT_BRANCH"
     web = "$CI_PIPELINE_SOURCE==" dq "web" dq
     protected = "$CI_COMMIT_REF_PROTECTED==" dq "true" dq "&&("
-    mirror_refs = "$CI_COMMIT_BRANCH=~/^(qa|main)$/||$CI_COMMIT_TAG=~/^v[0-9]/||"
+    mirror_branch = "$CI_COMMIT_BRANCH=~/^(qa|main)$/"
+    mirror_refs = mirror_branch "||$CI_COMMIT_TAG=~/^v[0-9]/||"
     reserved = "^(default|workflow|stages|variables|include|image|services|before_script|after_script|cache|spec)$"
   }
   {
@@ -185,15 +186,18 @@ LC_ALL=C awk '
           condition = s
           sub(/^-[[:space:]]+if:[[:space:]]*/, "", condition)
           condition = compact(unquote(condition))
+          if (rule == 2)
+            mirror_workflow = (condition == protected branch "||" mirror_refs web ")")
           if ((rule == 1 && condition != mr) ||
-              (rule == 2 && condition != protected branch "||" web ")" &&
-                            condition != protected branch "||" mirror_refs web ")") ||
-              (rule == 3 && condition != branch))
+              (rule == 2 && !mirror_workflow && condition != protected branch "||" web ")") ||
+              (rule == 3 && condition != branch) ||
+              (rule == 4 && condition != (mirror_workflow ? mirror_branch : web)) ||
+              (rule == 5 && (!mirror_workflow || condition != web)) || rule > 5)
             report(NR, "incorrect workflow.rules routing or rule order")
           next
         }
       }
-      if (indent > rule_indent && rule >= 1 && rule <= 3) {
+      if (indent > rule_indent && rule >= 1) {
         if (approved_suffix && !protected_suffix)
           protected_suffix = 1
         else
@@ -285,6 +289,8 @@ LC_ALL=C awk '
       report(NR, "top-level variables must assign BUSBAR_POOL_SUFFIX to an empty string")
     if (rule < 3 || !protected_suffix)
       report(NR, "workflow.rules must assign the protected runner suffix before the default-branch fallback")
+    if (rule != (mirror_workflow ? 5 : 4))
+      report(NR, "workflow.rules must contain the complete ordered routing rules")
     exit failed
   }
 ' "$file"
