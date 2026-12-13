@@ -87,13 +87,21 @@ accept() {
 }
 
 mkdir -p "$work/empty-json" "$work/multiple-json" "$work/nested/windows" \
-  "$work/dangling" "$work/directory-link" "$work/manifest-link" || exit 1
+  "$work/dangling" "$work/directory-link" "$work/manifest-link" "$work/case" || exit 1
 : > "$work/empty-json/busbar.json"
 cat "$fx/toplevel/busbar.json" "$fx/toplevel/busbar.json" > "$work/multiple-json/busbar.json"
 cp "$fx/toplevel/busbar.json" "$work/nested/windows/busbar.json" || exit 1
 ln -s missing.json "$work/dangling/busbar.json" || exit 1
 ln -s "$fx/toplevel" "$work/directory-link/windows" || exit 1
 ln -s "$fx/toplevel/busbar.json" "$work/manifest-link/busbar.json" || exit 1
+ln -s "$fx/toplevel" "$work/bucket-link" || exit 1
+for suffix in '' / //; do
+  if out=$(sh "$lint" "$work/bucket-link$suffix" 2>&1) ||
+    ! printf '%s\n' "$out" | grep -Fxq "$work/bucket-link: symlinked bucket root not allowed"; then
+    echo "FAIL: symlinked bucket root must be refused: $out"
+    fail=1
+  fi
+done
 expect_fail empty-json "empty manifest file" "$work"
 expect_fail multiple-json "manifest must contain exactly one JSON object" "$work"
 if out=$(sh "$lint" "$work/nested" 2>&1) ||
@@ -112,17 +120,35 @@ if out=$(sh "$lint" "$work/uppercase" 2>&1) ||
   echo "FAIL: uppercase manifest extension must be refused: $out"
   fail=1
 fi
-control_name=$(printf 'bus\nbar\r\t\177.json')
-escaped_name='bus\nbar\r\t\u007f.json'
-cp "$fx/no-version/busbar.json" "$work/control-path/$control_name" || exit 1
-if out=$(sh "$lint" "$work/control-path" 2>&1) ||
-  ! printf '%s\n' "$out" | grep -Fxq "$work/control-path/$escaped_name: missing version"; then
-  echo "FAIL: manifest diagnostic must escape control characters: $out"
+cp "$fx/toplevel/busbar.json" "$work/case/Busbar.json" || exit 1
+if out=$(sh "$lint" "$work/case" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fq "$work/case/Busbar.json: manifest filename must match"; then
+  echo "FAIL: uppercase manifest basename must be refused: $out"
   fail=1
 fi
-printf '{' > "$work/control-path/$control_name"
+if [ ! -e "$work/case/busbar.json" ]; then
+  cp "$fx/toplevel/busbar.json" "$work/case/busbar.json" || exit 1
+  if out=$(sh "$lint" "$work/case" 2>&1) ||
+    ! printf '%s\n' "$out" | grep -Fxq "$work/case: case-colliding manifest names: busbar.json"; then
+    echo "FAIL: case-colliding manifests must be refused: $out"
+    fail=1
+  else
+    echo "ok: case-colliding manifests refused"
+  fi
+else
+  echo "skip: case-collision pair requires a case-sensitive filesystem"
+fi
+control_name=$(printf 'bus\nbar\r\t\177\302\200\302\205\302\237\342\200\250\342\200\251.json')
+escaped_name='bus\nbar\r\t\u007f\u0080\u0085\u009f\u2028\u2029.json'
+if out=$(jq -ers --arg file "$work/control-path/$control_name" \
+    -f "$root/scripts/lint-manifest.jq" "$fx/no-version/busbar.json" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "$work/control-path/$escaped_name: missing version"; then
+  echo "FAIL: jq diagnostic must escape control characters: $out"
+  fail=1
+fi
+cp "$fx/toplevel/busbar.json" "$work/control-path/$control_name" || exit 1
 if out=$(sh "$lint" "$work/control-path" 2>&1) ||
-  ! printf '%s\n' "$out" | grep -Fxq "$work/control-path/$escaped_name: not valid JSON"; then
+  ! printf '%s\n' "$out" | grep -Fq "$work/control-path/$escaped_name: manifest filename must match"; then
   echo "FAIL: shell diagnostic must escape control characters: $out"
   fail=1
 fi
@@ -166,9 +192,11 @@ reject update-hash-hook release-full '.autoupdate.hash.script = "Write-Host test
 reject update-arch-hash-hook release-full '.autoupdate.architecture["64bit"].hash = {"script":"Write-Host test"}' 'unknown field under autoupdate.architecture.64bit.hash: "script"'
 
 accept checkver-github toplevel '.checkver = "github" | .homepage = "https://github.com/GetBusbar/busbar"'
+accept checkver-www-github toplevel '.checkver = "github" | .homepage = "https://www.github.com/GetBusbar/busbar"'
 reject checkver-non-github toplevel '.checkver = "github"' "checkver github shorthand requires a GitHub repository homepage"
 accept checkver-regex toplevel '.checkver = "version ([0-9.]+)"'
 accept checkver-named-capture toplevel '.checkver = "(?<version>[0-9.]+)"'
+reject checkver-other-named-capture toplevel '.checkver = "(?<release>[0-9.]+)"' "checkver regex must contain a capturing group"
 reject checkver-no-capture toplevel '.checkver = "[0-9.]+"' "checkver regex must contain a capturing group"
 reject checkver-false-captures toplevel '.checkver = "(?:x)[()]\\("' "checkver regex must contain a capturing group"
 reject checkver-url release-full '.checkver = .checkver.url' "checkver regex must contain a capturing group"
@@ -181,10 +209,12 @@ reject checkver-plaintext release-full '.checkver.url |= sub("https"; "http")' "
 reject checkver-reverse release-full '.checkver.reverse = []' "checkver.reverse must be a boolean"
 reject checkver-replace release-full '.checkver.replace = {}' "checkver.replace must be a string"
 reject checkver-object-no-capture release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)"' "checkver.re must be a valid version extractor"
+reject checkver-object-empty-replace release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)" | .checkver.replace = ""' "checkver.re must be a valid version extractor"
 accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver.regex = "[0-9.]+" | .checkver.replace = "$0"'
 
 accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
 accept inherited-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .autoupdate.architecture)'
+reject mixed-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url' "autoupdate cannot mix root and architecture download URLs"
 reject root-with-arch-template release-full '. += .architecture["64bit"] | del(.architecture)' "missing root url under autoupdate"
 reject arch-with-root-template release-full '.autoupdate.url = .autoupdate.architecture["64bit"].url | del(.autoupdate.architecture)' "missing url under autoupdate.architecture.64bit"
 reject empty-autoupdate release-full '.autoupdate = {}' "missing url under autoupdate.architecture.64bit"
@@ -206,6 +236,7 @@ reject reserved-bin-directory toplevel '.bin = "CON/busbar.exe"' "reserved Windo
 reject reserved-extract-directory toplevel '.extract_dir = "NUL"' "unsafe path in extract_dir"
 reject reserved-nested-extract-directory toplevel '.extract_dir = "sub/prn.txt"' "unsafe path in extract_dir"
 reject reserved-update-extract-directory release-full '.autoupdate.extract_dir = "NUL/$version"' "unsafe path in extract_dir under autoupdate"
+reject reserved-update-extract-stem release-full '.autoupdate.extract_dir = "sub/NUL.$version"' "unsafe path in extract_dir under autoupdate"
 accept non-reserved-shim toplevel '.bin = [["bin/COM10.exe", "AUXiliary"]]'
 
 fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + ("x" * 1000))]'
@@ -266,6 +297,37 @@ policy_job nested-timeout "job must declare an explicit timeout" <<'EOF_YAML'
     timeout: 3h
   script: echo ok
 EOF_YAML
+policy_job missing-tags "job must declare an explicit non-empty tags list" <<'EOF_YAML'
+  timeout: 3h
+  variables:
+    tags: "nix-protected"
+  script: echo ok
+EOF_YAML
+policy_job empty-tags "runner tag list must be non-empty" <<'EOF_YAML'
+  timeout: 3h
+  tags: []
+  script: echo ok
+EOF_YAML
+policy_job scalar-tags "tags must be a runner tag list" <<'EOF_YAML'
+  timeout: 3h
+  tags: block
+  script: echo ok
+EOF_YAML
+cat "$ci/allowed-tags.yml" > "$work/variable-keywords.yml" || exit 1
+cat >> "$work/variable-keywords.yml" <<'EOF_YAML'
+
+audit-example:
+  timeout: 3h
+  tags: [nix-protected]
+  variables:
+    timeout: "30s"
+    tags: "nix"
+  script: echo ok
+EOF_YAML
+if ! out=$(sh "$policy" "$work/variable-keywords.yml" 2>&1); then
+  echo "FAIL: job variables named timeout and tags must be accepted: $out"
+  fail=1
+fi
 policy_job flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
   timeout: 3h
   variables: {BUSBAR_POOL_SUFFIX: ""}
@@ -282,6 +344,13 @@ policy_job anchored-key "YAML mapping keys must not use tags, anchors" <<'EOF_YA
   timeout: 3h
   &k tags: [nix-protected]
 EOF_YAML
+for indicator in '? timeout' '?: 3h'; do
+  policy_job explicit-key "YAML mapping keys must not use tags, anchors, or explicit key syntax" <<EOF_YAML
+  timeout: 3h
+  tags: [nix-protected]
+  $indicator
+EOF_YAML
+done
 policy_job flow-tags "unprotected runner tag nix" <<'EOF_YAML'
   tags: ["nix"]
 EOF_YAML
@@ -339,7 +408,18 @@ EOF_CURL
 cat > "$work/mock-bin/sha256sum" <<'EOF_CHECKSUM'
 #!/bin/sh
 : > checksum-called
-cat >/dev/null
+case "$(uname -sm)" in
+  'Darwin arm64')  sum=2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e ;;
+  'Darwin x86_64') sum=e94b266e3c26690550006abe63152b782280f4e14374accdf04cbde844f00bc0 ;;
+  'Linux aarch64') sum=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;;
+  'Linux x86_64')  sum=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
+  *) exit 1 ;;
+esac
+[ "$#" -eq 2 ] && [ "$1" = -c ] && [ "$2" = - ] && [ -f jq.download ] || exit 1
+awk -v expected="$sum  jq.download" '
+  NR != 1 || $0 != expected { invalid = 1 }
+  END { exit (invalid || NR != 1) }
+' || exit 1
 [ "$DOWNLOAD_CASE" != bad-checksum ]
 EOF_CHECKSUM
 chmod +x "$work/mock-bin/curl" "$work/mock-bin/sha256sum" || exit 1
