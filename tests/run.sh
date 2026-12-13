@@ -104,7 +104,28 @@ else
   echo "ok: nested/windows refused (nested manifest not allowed)"
 fi
 expect_fail dangling "dangling manifest symlink" "$work"
-expect_pass manifest-link "$work"
+expect_fail manifest-link "symlinked manifest not allowed" "$work"
+mkdir "$work/uppercase" "$work/control-path" || exit 1
+cp "$fx/toplevel/busbar.json" "$work/uppercase/busbar.JSON" || exit 1
+if out=$(sh "$lint" "$work/uppercase" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "$work/uppercase/busbar.JSON: non-lowercase manifest extension not allowed"; then
+  echo "FAIL: uppercase manifest extension must be refused: $out"
+  fail=1
+fi
+control_name=$(printf 'bus\nbar\r\t\177.json')
+escaped_name='bus\nbar\r\t\u007f.json'
+cp "$fx/no-version/busbar.json" "$work/control-path/$control_name" || exit 1
+if out=$(sh "$lint" "$work/control-path" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "$work/control-path/$escaped_name: missing version"; then
+  echo "FAIL: manifest diagnostic must escape control characters: $out"
+  fail=1
+fi
+printf '{' > "$work/control-path/$control_name"
+if out=$(sh "$lint" "$work/control-path" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "$work/control-path/$escaped_name: not valid JSON"; then
+  echo "FAIL: shell diagnostic must escape control characters: $out"
+  fail=1
+fi
 if out=$(sh "$lint" "$work/directory-link" 2>&1) ||
   ! printf '%s\n' "$out" | grep -Fxq "$work/directory-link/windows: symlinked manifest directory not allowed"; then
   echo "FAIL: symlinked directory must be refused: $out"
@@ -144,9 +165,13 @@ reject update-architecture-hook release-full '.autoupdate.architecture["64bit"].
 reject update-hash-hook release-full '.autoupdate.hash.script = "Write-Host test"' 'unknown field under autoupdate.hash: "script"'
 reject update-arch-hash-hook release-full '.autoupdate.architecture["64bit"].hash = {"script":"Write-Host test"}' 'unknown field under autoupdate.architecture.64bit.hash: "script"'
 
-accept checkver-github toplevel '.checkver = "github"'
+accept checkver-github toplevel '.checkver = "github" | .homepage = "https://github.com/GetBusbar/busbar"'
+reject checkver-non-github toplevel '.checkver = "github"' "checkver github shorthand requires a GitHub repository homepage"
 accept checkver-regex toplevel '.checkver = "version ([0-9.]+)"'
-reject checkver-url release-full '.checkver = .checkver.url' "checkver string must be a non-empty regex or github shorthand"
+accept checkver-named-capture toplevel '.checkver = "(?<version>[0-9.]+)"'
+reject checkver-no-capture toplevel '.checkver = "[0-9.]+"' "checkver regex must contain a capturing group"
+reject checkver-false-captures toplevel '.checkver = "(?:x)[()]\\("' "checkver regex must contain a capturing group"
+reject checkver-url release-full '.checkver = .checkver.url' "checkver regex must contain a capturing group"
 reject checkver-empty release-full '.checkver = " "' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-invalid-regex release-full '.checkver = "["' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-missing-extractor release-full 'del(.checkver.jsonpath)' "checkver requires a version extractor"
@@ -155,9 +180,14 @@ reject checkver-missing-url release-full 'del(.checkver.url)' "checkver.url must
 reject checkver-plaintext release-full '.checkver.url |= sub("https"; "http")' "checkver.url must be an https:// URL"
 reject checkver-reverse release-full '.checkver.reverse = []' "checkver.reverse must be a boolean"
 reject checkver-replace release-full '.checkver.replace = {}' "checkver.replace must be a string"
+reject checkver-object-no-capture release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)"' "checkver.re must be a valid version extractor"
+accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver.regex = "[0-9.]+" | .checkver.replace = "$0"'
 
-accept root-autoupdate release-full '.autoupdate.url = .autoupdate.architecture["64bit"].url | del(.autoupdate.architecture)'
-reject empty-autoupdate release-full '.autoupdate = {}' "autoupdate requires a URL template at root or architecture.64bit"
+accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
+accept inherited-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .autoupdate.architecture)'
+reject root-with-arch-template release-full '. += .architecture["64bit"] | del(.architecture)' "missing root url under autoupdate"
+reject arch-with-root-template release-full '.autoupdate.url = .autoupdate.architecture["64bit"].url | del(.autoupdate.architecture)' "missing url under autoupdate.architecture.64bit"
+reject empty-autoupdate release-full '.autoupdate = {}' "missing url under autoupdate.architecture.64bit"
 reject scalar-autoupdate release-full '.autoupdate = "invalid"' "autoupdate must be an object"
 reject invalid-autoupdate-arch release-full '.autoupdate.architecture = []' "autoupdate.architecture must be a non-empty object"
 reject empty-autoupdate-arch release-full '.autoupdate.architecture = {}' "autoupdate.architecture must be a non-empty object"
@@ -172,6 +202,10 @@ reject invalid-update-url release-full '.autoupdate.architecture["64bit"].url |=
 reject reserved-alias toplevel '.bin = [["busbar.exe", "cOn"], ["busbar.exe", "Lpt9.txt"]]' "reserved Windows device name in bin alias:"
 expect_fail reserved-alias 'reserved Windows device name in bin alias: "Lpt9.txt"' "$work"
 reject reserved-shim toplevel '.bin = "bin/COM1.busbar.exe"' "reserved Windows device name in bin:"
+reject reserved-bin-directory toplevel '.bin = "CON/busbar.exe"' "reserved Windows device name in bin:"
+reject reserved-extract-directory toplevel '.extract_dir = "NUL"' "unsafe path in extract_dir"
+reject reserved-nested-extract-directory toplevel '.extract_dir = "sub/prn.txt"' "unsafe path in extract_dir"
+reject reserved-update-extract-directory release-full '.autoupdate.extract_dir = "NUL/$version"' "unsafe path in extract_dir under autoupdate"
 accept non-reserved-shim toplevel '.bin = [["bin/COM10.exe", "AUXiliary"]]'
 
 fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + ("x" * 1000))]'
@@ -224,6 +258,30 @@ done
 policy_job quoted-timeout "timeout must be written in hours and be at least 3h" <<'EOF_YAML'
   'timeout': 2h
 EOF_YAML
+policy_job missing-timeout "job must declare an explicit timeout" <<'EOF_YAML'
+  script: echo ok
+EOF_YAML
+policy_job nested-timeout "job must declare an explicit timeout" <<'EOF_YAML'
+  variables:
+    timeout: 3h
+  script: echo ok
+EOF_YAML
+policy_job flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+  timeout: 3h
+  variables: {BUSBAR_POOL_SUFFIX: ""}
+EOF_YAML
+policy_job block-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+  timeout: 3h
+  variables:
+    BUSBAR_POOL_SUFFIX: ""
+EOF_YAML
+policy_job tagged-key "YAML mapping keys must not use tags, anchors" <<'EOF_YAML'
+  !!str timeout: 3h
+EOF_YAML
+policy_job anchored-key "YAML mapping keys must not use tags, anchors" <<'EOF_YAML'
+  timeout: 3h
+  &k tags: [nix-protected]
+EOF_YAML
 policy_job flow-tags "unprotected runner tag nix" <<'EOF_YAML'
   tags: ["nix"]
 EOF_YAML
@@ -275,13 +333,14 @@ done
 case "$DOWNLOAD_CASE" in
   oversized) head -c 20971522 /dev/zero ;;
   interrupted) printf '%s' partial; exit 18 ;;
-  complete) printf '%s' complete ;;
+  complete|bad-checksum) printf '%s' complete ;;
 esac
 EOF_CURL
 cat > "$work/mock-bin/sha256sum" <<'EOF_CHECKSUM'
 #!/bin/sh
 : > checksum-called
 cat >/dev/null
+[ "$DOWNLOAD_CASE" != bad-checksum ]
 EOF_CHECKSUM
 chmod +x "$work/mock-bin/curl" "$work/mock-bin/sha256sum" || exit 1
 for download_case in oversized interrupted; do
@@ -294,6 +353,14 @@ for download_case in oversized interrupted; do
     fail=1
   fi
 done
+if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=bad-checksum \
+    sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) ||
+  [ ! -f "$work/download/checksum-called" ] || [ -e "$work/download/jq.download" ] ||
+  [ -e "$work/download/jq.download-ok" ] || [ -e "$work/download/jq" ]; then
+  echo "FAIL: jq bootstrap must discard a download with a failing checksum: $out"
+  fail=1
+fi
+rm -f "$work/download/checksum-called" || exit 1
 if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
     sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) &&
   [ -f "$work/download/checksum-called" ] && [ -x "$work/download/jq" ] &&

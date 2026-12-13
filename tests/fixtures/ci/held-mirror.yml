@@ -19,6 +19,7 @@ variables:
 # Every manifest in the bucket is valid JSON and carries the fields Scoop requires (scripts/lint-manifests.sh);
 # tests/run.sh proves the lint against fixtures, so it is exercised even while bucket/ is empty.
 manifest-lint:
+  timeout: 3h
   stage: check
   tags: ["nix${BUSBAR_POOL_SUFFIX}"]
   interruptible: true
@@ -56,6 +57,7 @@ manifest-lint:
 # an unprotected runner that merge request code shares. BUSBAR_POOL_SUFFIX is a protected group variable
 # ("-protected" on protected refs, empty elsewhere), so a class tag is written "native${BUSBAR_POOL_SUFFIX}".
 ci-pool-tags:
+  timeout: 3h
   stage: check
   tags: ["nix${BUSBAR_POOL_SUFFIX}"]
   interruptible: true

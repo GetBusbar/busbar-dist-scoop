@@ -38,6 +38,11 @@ LC_ALL=C awk '
     print FILENAME ":" line ": " message
     failed = 1
   }
+  function finish_job() {
+    if (job_line && !job_timeout)
+      report(job_line, "job must declare an explicit timeout of at least 3h")
+    job_line = job_indent = job_timeout = 0
+  }
   function anchor_name(s) {
     return substr(s, 2, match(s " ", /[[:space:]]/) - 2)
   }
@@ -101,6 +106,7 @@ LC_ALL=C awk '
     web = "$CI_PIPELINE_SOURCE==" dq "web" dq
     protected = "$CI_COMMIT_REF_PROTECTED==" dq "true" dq "&&("
     mirror_refs = "$CI_COMMIT_BRANCH=~/^(qa|main)$/||$CI_COMMIT_TAG=~/^v[0-9]/||"
+    reserved = "^(default|workflow|stages|variables|include|image|services|before_script|after_script|cache|spec)$"
   }
   {
     indent = match($0, /[^ ]/) - 1
@@ -142,10 +148,24 @@ LC_ALL=C awk '
     }
 
     if (!indent) {
+      finish_job()
+      root_variables = 0
+      variables_indent = 0
       workflow = (s ~ /^(workflow|"workflow"|\047workflow\047):[[:space:]]*$/)
       if (workflow && ++workflows != 1) report(NR, "duplicate workflow mapping")
       rules = 0
     }
+    field = s
+    sub(/^-[[:space:]]+/, "", field)
+    if (field ~ /^([!&]|\?[[:space:]])/ ||
+        field ~ /[{,][[:space:]]*[!&][^:]*:/)
+      report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
+    approved_suffix = rules && rule == 2 && indent > rule_indent &&
+                      s ~ /^variables:[[:space:]]+\{[[:space:]]*BUSBAR_POOL_SUFFIX:[[:space:]]*"-protected"[[:space:]]*\}$/
+    if (!approved_suffix &&
+        field ~ /(^|[,{[:space:]])["\047]?BUSBAR_POOL_SUFFIX["\047]?[[:space:]]*:/ &&
+        field !~ /^["\047]?BUSBAR_POOL_SUFFIX["\047]?:([[:space:]]|$)/)
+      report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
     if (workflow && s ~ /^rules:[[:space:]]*$/) {
       if (++rule_lists != 1) report(NR, "duplicate workflow.rules list")
       rules = 1
@@ -169,8 +189,7 @@ LC_ALL=C awk '
         }
       }
       if (indent > rule_indent && rule >= 1 && rule <= 3) {
-        suffix = compact(s)
-        if (rule == 2 && suffix == "variables:{BUSBAR_POOL_SUFFIX:" dq "-protected" dq "}" && !protected_suffix)
+        if (approved_suffix && !protected_suffix)
           protected_suffix = 1
         else
           report(NR, "unexpected setting in workflow routing rule")
@@ -179,17 +198,42 @@ LC_ALL=C awk '
       if (indent <= rules_indent) rules = 0
     }
 
-    field = s
-    sub(/^-[[:space:]]+/, "", field)
     if (field ~ /^[|>][0-9+-]*$/) {
       block_scalar = 1
       block_indent = indent
       next
     }
-    if (field !~ /^("[^"]+"|\047[^\047]+\047|[A-Za-z0-9_.<>-]+):([[:space:]]|$)/) next
-    match(field, /^("[^"]+"|\047[^\047]+\047|[A-Za-z0-9_.<>-]+):/)
-    key = unquote(substr(field, 1, RLENGTH - 1))
-    value = trim(substr(field, RLENGTH + 1))
+    if (field ~ /^["\047]/) {
+      if (!match(field, /^("[^"]+"|\047[^\047]+\047)[[:space:]]*:([[:space:]]|$)/)) next
+      key = substr(field, 1, RLENGTH)
+      sub(/:[[:space:]]*$/, "", key)
+      key = unquote(trim(key))
+      value = trim(substr(field, RLENGTH + 1))
+    } else {
+      if (field ~ /^[\[\]{},]/ || !match(field, /:([[:space:]]|$)/)) next
+      key = trim(substr(field, 1, RSTART - 1))
+      value = trim(substr(field, RSTART + RLENGTH))
+    }
+    if (!indent) {
+      if (key !~ reserved && key !~ /^\./) job_line = NR
+      if (key == "variables") {
+        if (++variable_maps != 1) report(NR, "duplicate top-level variables mapping")
+        root_variables = (value == "")
+      }
+    } else if (s == field) {
+      if (job_line && (!job_indent || indent < job_indent)) {
+        job_indent = indent
+        job_timeout = 0
+      }
+      if (root_variables && (!variables_indent || indent < variables_indent))
+        variables_indent = indent
+    }
+    if (key == "BUSBAR_POOL_SUFFIX") {
+      if (root_variables && s == field && indent == variables_indent && value == dq dq && !default_suffix)
+        default_suffix = 1
+      else
+        report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
+    }
     if (key ~ /\\/) report(NR, "escaped YAML keys are unsupported")
     if (value ~ /^[|>][0-9+-]*$/) {
       block_scalar = 1
@@ -206,6 +250,8 @@ LC_ALL=C awk '
       duration = unquote(value)
       if (duration !~ /^([3-9]|[1-9][0-9]+)[[:space:]]*(h|hours?)$/)
         report(NR, "timeout must be written in hours and be at least 3h")
+      else if (job_line && s == field && indent == job_indent)
+        job_timeout = 1
     }
     if (key == "tags" || name != "") {
       tag_line = NR
@@ -218,6 +264,9 @@ LC_ALL=C awk '
   }
   END {
     if (tag_line) finish_list()
+    finish_job()
+    if (!default_suffix)
+      report(NR, "top-level variables must assign BUSBAR_POOL_SUFFIX to an empty string")
     if (rule < 3 || !protected_suffix)
       report(NR, "workflow.rules must assign the protected runner suffix before the default-branch fallback")
     exit failed

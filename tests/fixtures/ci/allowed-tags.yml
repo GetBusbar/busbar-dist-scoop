@@ -16,12 +16,18 @@ variables:
     - "native-protected"
     - 'nix${BUSBAR_POOL_SUFFIX}'
 
-allowed-job:
-  'timeout': "12h"
+manifest-lint:
+  'timeout': "3h"
   tags: *protected_runners
   script: echo ok
 
-continued-list:
+ci-pool-tags:
+  timeout: 3h
   tags:
     ["x86-protected", 'linux-protected']
   script: echo ok
+
+mirror:
+  timeout: 6h
+  tags: [native-protected]
+  script: sh scripts/mirror.sh
