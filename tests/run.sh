@@ -6,17 +6,29 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 lint="$root/scripts/lint-manifests.sh"
 fx="$root/tests/fixtures"
 fail=0
+
 expect_pass() {
-  if out=$(sh "$lint" "$fx/$1" 2>&1); then echo "ok: $1 passes"; else echo "FAIL: $1 must pass: $out"; fail=1; fi
-}
-expect_fail() { # case, text the output must contain
-  if out=$(sh "$lint" "$fx/$1" 2>&1); then
-    echo "FAIL: $1 must be refused"; fail=1
+  base=${2:-$fx}
+  if out=$(sh "$lint" "$base/$1" 2>&1) &&
+    printf '%s\n' "$out" | grep -Fxq "ok: $base/$1/busbar.json"; then
+    echo "ok: $1 passes"
   else
-    case $out in
-      *"$fx/$1/busbar.json"*"$2"*) echo "ok: $1 refused ($2)" ;;
-      *) echo "FAIL: $1 refused without naming the file and \"$2\": $out"; fail=1 ;;
-    esac
+    echo "FAIL: $1 must lint its manifest: $out"
+    fail=1
+  fi
+}
+
+expect_fail() {
+  base=${3:-$fx}
+  if out=$(sh "$lint" "$base/$1" 2>&1); then
+    echo "FAIL: $1 must be refused"
+    fail=1
+  elif printf '%s\n' "$out" |
+    PREFIX="$base/$1/busbar.json: $2" awk 'index($0, ENVIRON["PREFIX"]) == 1 { found=1 } END { exit !found }'; then
+    echo "ok: $1 refused ($2)"
+  else
+    echo "FAIL: $1 refused without the expected file diagnostic ($2): $out"
+    fail=1
   fi
 }
 
@@ -29,18 +41,18 @@ expect_pass bin-alias-extract # prerelease semver, license object, [target, alia
 # Negative cases: JSON, required metadata, semver
 expect_fail bad-json "not valid JSON"
 expect_fail no-version "missing version"
-expect_fail bad-semver "semver"
+expect_fail bad-semver "version must be valid semver:"
 expect_fail no-description "missing description"
 expect_fail no-license "missing license"
 
 # Negative cases: URL scheme and hash format
-expect_fail arch-no-url "missing url"
+expect_fail arch-no-url "missing url under architecture.64bit"
 expect_fail no-hash "missing hash"
 expect_fail http-homepage "homepage must be an https:// URL"
-expect_fail http-url "must be an https:// URL"
+expect_fail http-url "url (top level, no architecture block) must be an https:// URL"
 expect_fail http-autoupdate "autoupdate.hash.url must be an https:// URL"
-expect_fail bad-hash-short "64-char lowercase hex sha256"
-expect_fail bad-hash-upper "64-char lowercase hex sha256"
+expect_fail bad-hash-short "hash (top level, no architecture block) must be a 64-char lowercase hex sha256"
+expect_fail bad-hash-upper "hash (top level, no architecture block) must be a 64-char lowercase hex sha256"
 
 # Negative cases: bin presence, path traversal, unexpected executables, extract_dir traversal
 expect_fail no-bin "missing bin"
@@ -49,10 +61,247 @@ expect_fail bin-traversal "unsafe path in bin"
 expect_fail bin-drive-path "unsafe path in bin"
 expect_fail bin-script-ext "unexpected executable in bin"
 expect_fail bin-system-exe "disallowed system executable in bin"
-expect_fail bin-tuple-args "without extra arguments"
+expect_fail bin-tuple-args "bin tuple must be [target, alias] strings without extra arguments"
 expect_fail extract-dir-traversal "unsafe path in extract_dir"
 expect_fail extract-dir-abs "unsafe path in extract_dir"
 
 # An empty bucket passes, but says so instead of passing silently.
 out=$(sh "$lint" "$fx/empty" 2>&1) && case $out in *"no manifests"*) echo "ok: empty bucket announced" ;; *) echo "FAIL: empty bucket passed silently"; fail=1 ;; esac || { echo "FAIL: empty bucket refused: $out"; fail=1; }
-exit $fail
+
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+
+# Generate single-purpose manifest fixtures from the checked-in release shapes.
+fixture() {
+  mkdir -p "$work/$1" &&
+    jq "$3" "$fx/$2/busbar.json" > "$work/$1/busbar.json" || exit 1
+}
+reject() {
+  fixture "$1" "$2" "$3"
+  expect_fail "$1" "$4" "$work"
+}
+accept() {
+  fixture "$1" "$2" "$3"
+  expect_pass "$1" "$work"
+}
+
+mkdir -p "$work/empty-json" "$work/multiple-json" "$work/nested/windows" \
+  "$work/dangling" "$work/directory-link" "$work/manifest-link" || exit 1
+: > "$work/empty-json/busbar.json"
+cat "$fx/toplevel/busbar.json" "$fx/toplevel/busbar.json" > "$work/multiple-json/busbar.json"
+cp "$fx/toplevel/busbar.json" "$work/nested/windows/busbar.json" || exit 1
+ln -s missing.json "$work/dangling/busbar.json" || exit 1
+ln -s "$fx/toplevel" "$work/directory-link/windows" || exit 1
+ln -s "$fx/toplevel/busbar.json" "$work/manifest-link/busbar.json" || exit 1
+expect_fail empty-json "empty manifest file" "$work"
+expect_fail multiple-json "manifest must contain exactly one JSON object" "$work"
+if out=$(sh "$lint" "$work/nested" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "$work/nested/windows/busbar.json: nested manifest not allowed"; then
+  echo "FAIL: nested manifest must be refused: $out"
+  fail=1
+else
+  echo "ok: nested/windows refused (nested manifest not allowed)"
+fi
+expect_fail dangling "dangling manifest symlink" "$work"
+expect_pass manifest-link "$work"
+if out=$(sh "$lint" "$work/directory-link" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "$work/directory-link/windows: symlinked manifest directory not allowed"; then
+  echo "FAIL: symlinked directory must be refused: $out"
+  fail=1
+fi
+touch "$work/not-a-directory" || exit 1
+for invalid in missing not-a-directory; do
+  if out=$(sh "$lint" "$work/$invalid" 2>&1) ||
+    ! printf '%s\n' "$out" | grep -Fxq "$work/$invalid: expected a readable, searchable directory"; then
+    echo "FAIL: invalid manifest directory $invalid: $out"
+    fail=1
+  fi
+done
+reject scalar-root toplevel '42' "manifest root must be a JSON object"
+reject array-root toplevel '[.]' "manifest root must be a JSON object"
+
+reject missing-array-hash toplevel '.url = [.url, "https://getbusbar.com/README.txt"]' "url and hash counts do not match"
+accept array-download toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash]'
+accept inherited-download toplevel '.architecture = {"64bit":{"extract_dir":"bin"}}'
+accept inherited-url toplevel '.architecture = {"64bit":{"hash":.hash}}'
+accept inherited-hash toplevel '.architecture = {"64bit":{"url":.url}}'
+accept inherited-null-download toplevel '.architecture = {"64bit":{"url":null,"hash":null}}'
+accept inherited-64bit toplevel '.architecture = {"32bit":{}, "arm64":{}}'
+reject invalid-architecture arch '.architecture.x86_64 = .architecture["64bit"] | del(.architecture["64bit"])' "unsupported architecture:"
+reject missing-64bit arch '.architecture.arm64 = .architecture["64bit"] | del(.architecture["64bit"])' "missing effective 64bit download"
+reject invalid-architecture-entry arch '.architecture["64bit"] = []' "architecture.64bit must be an object"
+reject invalid-architecture-map arch '.architecture = {}' "architecture must be a non-empty object"
+reject root-unhashed arch '.url = .architecture["64bit"].url' "missing hash"
+reject root-no-url arch '.hash = .architecture["64bit"].hash' "missing url"
+reject invalid-override toplevel '.architecture = {"64bit":{"hash":false}}' "hash under architecture.64bit must be"
+
+reject root-hook toplevel '.pre_install = ["Write-Host test"]' 'unknown field under manifest: "pre_install"'
+reject architecture-hook arch '.architecture["64bit"].installer = {}' 'unknown field under architecture.64bit: "installer"'
+reject checkver-hook release-full '.checkver.script = "Write-Host test"' 'unknown field under checkver: "script"'
+reject autoupdate-hook release-full '.autoupdate.pre_install = []' 'unknown field under autoupdate: "pre_install"'
+reject update-architecture-hook release-full '.autoupdate.architecture["64bit"].installer = {}' 'unknown field under autoupdate.architecture.64bit: "installer"'
+reject update-hash-hook release-full '.autoupdate.hash.script = "Write-Host test"' 'unknown field under autoupdate.hash: "script"'
+reject update-arch-hash-hook release-full '.autoupdate.architecture["64bit"].hash = {"script":"Write-Host test"}' 'unknown field under autoupdate.architecture.64bit.hash: "script"'
+
+accept checkver-github toplevel '.checkver = "github"'
+accept checkver-regex toplevel '.checkver = "version ([0-9.]+)"'
+reject checkver-url release-full '.checkver = .checkver.url' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-empty release-full '.checkver = " "' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-invalid-regex release-full '.checkver = "["' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-missing-extractor release-full 'del(.checkver.jsonpath)' "checkver requires a version extractor"
+reject checkver-empty-extractor release-full '.checkver.jsonpath = ""' "checkver.jsonpath must be a valid version extractor"
+reject checkver-missing-url release-full 'del(.checkver.url)' "checkver.url must be an https:// URL"
+reject checkver-plaintext release-full '.checkver.url |= sub("https"; "http")' "checkver.url must be an https:// URL"
+reject checkver-reverse release-full '.checkver.reverse = []' "checkver.reverse must be a boolean"
+reject checkver-replace release-full '.checkver.replace = {}' "checkver.replace must be a string"
+
+accept root-autoupdate release-full '.autoupdate.url = .autoupdate.architecture["64bit"].url | del(.autoupdate.architecture)'
+reject empty-autoupdate release-full '.autoupdate = {}' "autoupdate requires a URL template at root or architecture.64bit"
+reject scalar-autoupdate release-full '.autoupdate = "invalid"' "autoupdate must be an object"
+reject invalid-autoupdate-arch release-full '.autoupdate.architecture = []' "autoupdate.architecture must be a non-empty object"
+reject empty-autoupdate-arch release-full '.autoupdate.architecture = {}' "autoupdate.architecture must be a non-empty object"
+reject invalid-autoupdate-key release-full '.autoupdate.architecture.x86_64 = .autoupdate.architecture["64bit"]' "unsupported autoupdate architecture:"
+reject invalid-autoupdate-entry release-full '.autoupdate.architecture["64bit"] |= .url' "autoupdate.architecture.64bit must be an object"
+reject missing-autoupdate-arch-url release-full '.autoupdate.architecture["64bit"] = {}' "missing url under autoupdate.architecture.64bit"
+reject unversioned-update release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/zip"' 'url under autoupdate.architecture.64bit must contain the $version placeholder'
+reject invalid-update-hash release-full '.autoupdate.hash = []' "autoupdate.hash must be an object"
+reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "autoupdate.hash.mode must be a non-empty string"
+reject invalid-update-url release-full '.autoupdate.architecture["64bit"].url |= sub("https"; "http")' "url under autoupdate.architecture.64bit must be an https:// URL"
+
+reject reserved-alias toplevel '.bin = [["busbar.exe", "cOn"], ["busbar.exe", "Lpt9.txt"]]' "reserved Windows device name in bin alias:"
+expect_fail reserved-alias 'reserved Windows device name in bin alias: "Lpt9.txt"' "$work"
+reject reserved-shim toplevel '.bin = "bin/COM1.busbar.exe"' "reserved Windows device name in bin:"
+accept non-reserved-shim toplevel '.bin = [["bin/COM10.exe", "AUXiliary"]]'
+
+fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + ("x" * 1000))]'
+expect_fail many-errors "... (11 additional errors omitted)" "$work"
+if printf '%s\n' "$out" | PREFIX="$work/many-errors/busbar.json: " awk '
+  index($0, ENVIRON["PREFIX"]) == 1 {
+    count++
+    if (length(substr($0, length(ENVIRON["PREFIX"]) + 1)) > 200) overlong = 1
+  }
+  END { exit !(count == 51 && !overlong) }
+'; then
+  echo "ok: manifest diagnostics are bounded"
+else
+  echo "FAIL: manifest diagnostics must be bounded"
+  fail=1
+fi
+
+policy="$root/scripts/check-ci-policy.sh"
+ci="$root/tests/fixtures/ci"
+for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml" "$ci/allowed-tags.yml"; do
+  if out=$(sh "$policy" "$config" 2>&1); then
+    echo "ok: CI policy accepts ${config##*/}"
+  else
+    echo "FAIL: CI policy refused $config: $out"
+    fail=1
+  fi
+done
+
+expect_policy_fail() {
+  if out=$(sh "$policy" "$1" 2>&1) ||
+    ! printf '%s\n' "$out" | FILE="$1" MESSAGE="$2" awk '
+      index($0, ENVIRON["FILE"] ":") == 1 && index($0, ": " ENVIRON["MESSAGE"]) { found=1 }
+      END { exit !found }
+    '; then
+    echo "FAIL: CI policy must refuse $1 ($2): $out"
+    fail=1
+  fi
+}
+policy_job() {
+  cat "$ci/allowed-tags.yml" > "$work/$1.yml" || exit 1
+  { printf '\naudit-example:\n'; cat; } >> "$work/$1.yml" || exit 1
+  expect_policy_fail "$work/$1.yml" "$2"
+}
+
+for duration in 'one hour' "'30 minutes'" '"2h"' '3h30m' '3h extra'; do
+  policy_job short-timeout "timeout must be written in hours and be at least 3h" <<EOF_TIMEOUT
+  "timeout": $duration
+EOF_TIMEOUT
+done
+policy_job quoted-timeout "timeout must be written in hours and be at least 3h" <<'EOF_YAML'
+  'timeout': 2h
+EOF_YAML
+policy_job flow-tags "unprotected runner tag nix" <<'EOF_YAML'
+  tags: ["nix"]
+EOF_YAML
+policy_job quoted-tags "unprotected runner tag native" <<'EOF_YAML'
+  "tags": [nix-protected, "native"]
+EOF_YAML
+policy_job continued-tags "unprotected runner tag x86" <<'EOF_YAML'
+  'tags':
+    [
+      nix-protected,
+      'x86'
+    ]
+EOF_YAML
+policy_job block-tags "unprotected runner tag nix" <<'EOF_YAML'
+  tags:
+    - "nix"
+EOF_YAML
+policy_job anchored-tags "unprotected runner tag linux" <<'EOF_YAML'
+  tags: &runners ['linux']
+EOF_YAML
+cat "$ci/allowed-tags.yml" > "$work/alias-tags.yml" || exit 1
+cat >> "$work/alias-tags.yml" <<'EOF_YAML'
+.shared-runners: &shared_runners [nix]
+audit-example:
+  tags: *shared_runners
+EOF_YAML
+expect_policy_fail "$work/alias-tags.yml" "unprotected runner tag nix"
+
+awk '{ sub(/ \|\| \$CI_PIPELINE_SOURCE/, " \&\& $CI_PIPELINE_SOURCE"); print }' "$ci/allowed-tags.yml" > "$work/workflow-and.yml"
+expect_policy_fail "$work/workflow-and.yml" "incorrect workflow.rules routing or rule order"
+awk '!/variables: \{BUSBAR_POOL_SUFFIX:/' "$ci/allowed-tags.yml" > "$work/workflow-no-suffix.yml"
+expect_policy_fail "$work/workflow-no-suffix.yml" "workflow.rules must assign the protected runner suffix"
+awk '/- if:.*CI_COMMIT_REF_PROTECTED/ { print "    - if: '\''$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\''" } { print }' "$ci/allowed-tags.yml" > "$work/workflow-fallback-first.yml"
+expect_policy_fail "$work/workflow-fallback-first.yml" "incorrect workflow.rules routing or rule order"
+
+# Exercise the streaming ceiling and curl status without contacting the release host.
+mkdir "$work/download" "$work/mock-bin" || exit 1
+cat > "$work/mock-bin/curl" <<'EOF_CURL'
+#!/bin/sh
+limit=
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --max-filesize ]; then
+    limit=$2
+    shift
+  fi
+  shift
+done
+[ "$limit" = 20971520 ] || exit 2
+case "$DOWNLOAD_CASE" in
+  oversized) head -c 20971522 /dev/zero ;;
+  interrupted) printf '%s' partial; exit 18 ;;
+  complete) printf '%s' complete ;;
+esac
+EOF_CURL
+cat > "$work/mock-bin/sha256sum" <<'EOF_CHECKSUM'
+#!/bin/sh
+: > checksum-called
+cat >/dev/null
+EOF_CHECKSUM
+chmod +x "$work/mock-bin/curl" "$work/mock-bin/sha256sum" || exit 1
+for download_case in oversized interrupted; do
+  if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE="$download_case" \
+      sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) ||
+    [ -e "$work/download/checksum-called" ] || [ -e "$work/download/jq.download" ] ||
+    [ -e "$work/download/jq" ] ||
+    ! printf '%s\n' "$out" | grep -Fxq "jq download failed or exceeded 20971520 bytes"; then
+    echo "FAIL: jq bootstrap must discard $download_case transfers: $out"
+    fail=1
+  fi
+done
+if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
+    sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) &&
+  [ -f "$work/download/checksum-called" ] && [ -x "$work/download/jq" ] &&
+  [ "$(cat "$work/download/jq")" = complete ]; then
+  echo "ok: jq bootstrap checks a completed download before installing it"
+else
+  echo "FAIL: jq bootstrap must accept a completed transfer with a passing checksum: $out"
+  fail=1
+fi
+
+exit "$fail"
