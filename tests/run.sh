@@ -96,7 +96,13 @@ ln -s "$fx/toplevel" "$work/directory-link/windows" || exit 1
 ln -s "$fx/toplevel/busbar.json" "$work/manifest-link/busbar.json" || exit 1
 expect_fail empty-json "empty manifest file" "$work"
 expect_fail multiple-json "manifest must contain exactly one JSON object" "$work"
-expect_fail nested/windows "nested manifest not allowed" "$work"
+if out=$(sh "$lint" "$work/nested" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "$work/nested/windows/busbar.json: nested manifest not allowed"; then
+  echo "FAIL: nested manifest must be refused: $out"
+  fail=1
+else
+  echo "ok: nested/windows refused (nested manifest not allowed)"
+fi
 expect_fail dangling "dangling manifest symlink" "$work"
 expect_pass manifest-link "$work"
 if out=$(sh "$lint" "$work/directory-link" 2>&1) ||
