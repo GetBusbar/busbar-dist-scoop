@@ -1,0 +1,277 @@
+def display: if type == "string" then .[:120] | @json else type end;
+def reserved_device: split(".")[0] | ascii_downcase | test("\\A(con|prn|aux|nul|com[1-9]|lpt[1-9])\\z");
+def unknown_fields($allowed; $where):
+  keys_unsorted[] as $key |
+  select($allowed | index($key) == null) |
+  "unknown field under \($where): \($key | display)";
+def valid_arch: . == "64bit" or . == "32bit" or . == "arm64";
+
+def is_nonempty_str: (type == "string") and test("\\S");
+def is_semver:
+  (type == "string") and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
+def is_https_url:
+  (type == "string") and test("\\Ahttps://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?([/?#][^[:space:]]*)?\\z");
+def is_sha256:
+  (type == "string") and test("\\A[0-9a-f]{64}\\z");
+def bad_rel_path($seg_re):
+  (type != "string")
+  or (. == "")
+  or test("\\A[\\\\/]")
+  or test("[\\\\/]\\z")
+  or contains(":")
+  or test("[\\x00-\\x1f\\x7f]")
+  or (split("/") | map(split("\\")) | flatten | any(. == "" or . == "." or . == ".." or (test($seg_re) | not)));
+def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
+def bad_template_rel_path: bad_rel_path("\\A[A-Za-z0-9._$-]+\\z");
+def disallowed_bin_names:
+  ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
+def check_url($val; $where):
+  if ($val | type) == "string" then
+    if ($val | is_https_url) then empty
+    else "url\($where) must be an https:// URL: \($val | display)" end
+  elif ($val | type) == "array" then
+    if ($val | length) == 0 then "url\($where) must not be empty"
+    else
+      $val[] | if is_https_url then empty else "url\($where) must be an https:// URL: \(. | display)" end
+    end
+  else
+    "url\($where) must be an https:// URL string or array"
+  end;
+def check_hash($val; $where):
+  if ($val | type) == "string" then
+    if ($val | is_sha256) then empty
+    else "hash\($where) must be a 64-char lowercase hex sha256: \($val | display)" end
+  elif ($val | type) == "array" then
+    if ($val | length) == 0 then "hash\($where) must not be empty"
+    else
+      $val[] | if is_sha256 then empty else "hash\($where) must be a 64-char lowercase hex sha256: \(. | display)" end
+    end
+  else
+    "hash\($where) must be a 64-char lowercase hex sha256 string or array"
+  end;
+def check_url_hash_pair($o; $where):
+  (if ($o | has("url")) and ($o.url != null) and ($o.url != "") then check_url($o.url; $where) else "missing url\($where)" end),
+  (if ($o | has("hash")) and ($o.hash != null) and ($o.hash != "") then check_hash($o.hash; $where) else "missing hash\($where)" end),
+  (if ($o | has("url")) and ($o | has("hash"))
+      and ((($o.url | type) == "string") or (($o.url | type) == "array"))
+      and ((($o.hash | type) == "string") or (($o.hash | type) == "array")) then
+    (if ($o.url | type) == "array" then ($o.url | length) else 1 end) as $uc |
+    (if ($o.hash | type) == "array" then ($o.hash | length) else 1 end) as $hc |
+    if $uc != $hc then "url and hash counts do not match\($where)" else empty end
+  else empty end);
+def check_bin_target($where):
+  if bad_strict_rel_path then
+    "unsafe path in bin\($where): \(. | display)"
+  elif (split("/") | map(split("\\")) | flatten | last | reserved_device) then
+    "reserved Windows device name in bin\($where): \(. | display)"
+
+  elif (test("\\.exe\\z") | not) then
+    "unexpected executable in bin\($where) (must be a lowercase .exe): \(. | display)"
+  elif ((split("/") | map(split("\\")) | flatten | last | ascii_downcase) as $base | (disallowed_bin_names | index($base) != null)) then
+    "disallowed system executable in bin\($where): \(. | display)"
+  else
+    empty
+  end;
+def check_bin_alias($where):
+  if (type != "string") or (. == "") or (test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z") | not) then
+    "unsafe bin alias\($where): \(. | display)"
+  elif reserved_device then
+    "reserved Windows device name in bin alias\($where): \(. | display)"
+
+  elif test("\\.(bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|msi|scr|com|pif|hta|dll|sh)\\z"; "i") then
+    "unexpected executable extension in bin alias\($where): \(. | display)"
+  else
+    empty
+  end;
+def check_bin($val; $where):
+  if ($val | type) == "string" then
+    if $val == "" then "missing bin\($where)"
+    else ($val | check_bin_target($where)) end
+  elif ($val | type) == "array" then
+    if ($val | length) == 0 then "bin\($where) must be non-empty"
+    else
+      $val[] |
+      if type == "string" then
+        check_bin_target($where)
+      elif type == "array" then
+        if length == 2 and (.[0] | type) == "string" and (.[1] | type) == "string" then
+          (.[0] | check_bin_target($where)),
+          (.[1] | check_bin_alias($where))
+        else
+          "bin tuple\($where) must be [target, alias] strings without extra arguments"
+        end
+      else
+        "bin\($where) entries must be strings or [target, alias] pairs"
+      end
+    end
+  else
+    "bin\($where) must be a non-empty string or array"
+  end;
+def check_extract_field($o; $k; $where; $seg_re):
+  if ($o | has($k)) then
+    $o[$k] as $v |
+    if ($v | type) == "string" then
+      if ($v | bad_rel_path($seg_re)) then "unsafe path in \($k)\($where): \($v | display)" else empty end
+    elif ($v | type) == "array" then
+      if ($v | length) == 0 then "\($k)\($where) must not be empty"
+      else
+        $v[] | if bad_rel_path($seg_re) then "unsafe path in \($k)\($where): \(. | display)" else empty end
+      end
+    else
+      "\($k)\($where) must be a string or array of strings"
+    end
+  else empty end;
+def check_license:
+  if (has("license") | not) or (.license == null) or (.license == "") then
+    "missing license"
+  elif (.license | is_nonempty_str) then
+    empty
+  elif (.license | type) == "object" then
+    (.license | unknown_fields(["identifier", "url"]; "license")),
+    (if (.license.identifier? | is_nonempty_str) then empty else "license.identifier must be a non-empty string" end),
+    (if (.license | has("url")) then
+      if (.license.url | is_https_url) then empty else "license.url must be an https:// URL: \(.license.url | display)" end
+    else empty end)
+  else
+    "license must be a non-empty string or object"
+  end;
+def is_regex:
+  is_nonempty_str and (. as $pattern | try ("" | test($pattern) | true) catch false);
+def check_checkver:
+  if has("checkver") then
+    .checkver |
+    if type == "object" then
+      unknown_fields(["url", "jsonpath", "regex", "re", "jp", "xpath", "reverse", "replace"]; "checkver"),
+      (if (.url | is_https_url | not) then "checkver.url must be an https:// URL" else empty end),
+      (. as $check |
+        if any(["jsonpath", "jp", "regex", "re", "xpath"][]; . as $key | $check | has($key)) then
+          ["jsonpath", "jp", "regex", "re", "xpath"][] as $key |
+          select(has($key)) |
+          if (if $key == "regex" or $key == "re" then .[$key] | is_regex
+              else .[$key] | is_nonempty_str end) then empty
+          else "checkver.\($key) must be a valid version extractor" end
+        else "checkver requires a version extractor" end),
+      (if has("reverse") and (.reverse | type) != "boolean" then "checkver.reverse must be a boolean" else empty end),
+      (if has("replace") and (.replace | type) != "string" then "checkver.replace must be a string" else empty end)
+    elif type == "string" then
+      if contains("://") or (is_regex | not) then
+        "checkver string must be a non-empty regex or github shorthand"
+      else empty end
+    else "checkver must be a string or object" end
+  else empty end;
+
+def check_update_hash($where):
+  if type != "object" then "\($where) must be an object"
+  else
+    unknown_fields(["url", "mode", "regex", "find", "jsonpath", "jp", "xpath"]; $where),
+    (if has("url") and (.url | is_https_url | not) then "\($where).url must be an https:// URL" else empty end),
+    ((keys_unsorted[] | select(. == "mode" or . == "regex" or . == "find" or . == "jsonpath" or . == "jp" or . == "xpath")) as $key |
+      if (.[$key] | is_nonempty_str) then empty else "\($where).\($key) must be a non-empty string" end)
+  end;
+def check_update_fields($where):
+  (if has("url") then
+    check_url(.url; " under \($where)"),
+    (.url | if type == "array" then .[] else . end |
+      select(is_https_url and (test("\\$version(?![A-Za-z0-9_])") | not)) |
+      "url under \($where) must contain the $version placeholder")
+  else empty end),
+  check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
+  (if has("hash") then .hash | check_update_hash("\($where).hash") else empty end);
+def check_autoupdate:
+  if has("autoupdate") then
+    .autoupdate |
+    if type != "object" then "autoupdate must be an object"
+    else
+      unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
+      check_update_fields("autoupdate"),
+      (if has("url") or (try (.architecture["64bit"] | type == "object" and has("url")) catch false) then empty
+       else "autoupdate requires a URL template at root or architecture.64bit" end),
+      (if has("architecture") then
+        .architecture |
+        if type != "object" or length == 0 then "autoupdate.architecture must be a non-empty object"
+        else
+          to_entries[] | .key as $arch | ("autoupdate.architecture." + ($arch[:120] | gsub("[^A-Za-z0-9_-]"; "?"))) as $where |
+          (if ($arch | valid_arch | not) then "unsupported autoupdate architecture: \($arch | display)" else empty end),
+          (.value |
+            if type != "object" then "\($where) must be an object"
+            else
+              unknown_fields(["url", "hash", "extract_dir"]; $where),
+              (if has("url") then empty else "missing url under \($where)" end),
+              check_update_fields($where)
+            end)
+        end
+      else empty end)
+    end
+  else empty end;
+
+def check_architecture:
+  . as $root |
+  (if has("url") or has("hash") then check_url_hash_pair(.; "") else empty end),
+  (.architecture |
+    if type != "object" or length == 0 then "architecture must be a non-empty object"
+    else
+      (if has("64bit") or ($root | has("url") and has("hash")) then empty
+       else "missing effective 64bit download" end),
+      (if has("64bit") or ($root | has("bin")) then empty
+       else "missing bin under architecture.64bit" end),
+      (to_entries[] | .key as $arch |
+        if ($arch | valid_arch | not) then "unsupported architecture: \($arch | display)"
+        else
+          .value | (" under architecture." + $arch) as $where |
+          if type != "object" then "architecture.\($arch) must be an object"
+          else
+            unknown_fields(["url", "hash", "bin", "extract_dir"]; "architecture." + $arch),
+            check_url_hash_pair({url: (if .url == null then $root.url else .url end),
+                                 hash: (if .hash == null then $root.hash else .hash end)}; $where),
+            check_extract_field(.; "extract_dir"; $where; "\\A[A-Za-z0-9._-]+\\z"),
+            (if has("bin") then check_bin(.bin; $where)
+             elif ($root | has("bin") | not) then "missing bin\($where)"
+             else empty end)
+          end
+        end)
+    end);
+
+def check_manifest:
+  unknown_fields(["version", "description", "homepage", "license", "url", "hash", "bin",
+                  "extract_dir", "architecture", "checkver", "autoupdate", "notes"]; "manifest"),
+  (if .version == null or .version == "" then "missing version"
+   elif (.version | is_semver | not) then "version must be valid semver: \(.version | display)"
+   else empty end),
+  (if .description == null or .description == "" then "missing description"
+   elif (.description | is_nonempty_str | not) then "description must be a non-empty string"
+   else empty end),
+  (if .homepage == null or .homepage == "" then "missing homepage"
+   elif (.homepage | is_https_url | not) then "homepage must be an https:// URL: \(.homepage | display)"
+   else empty end),
+  check_license,
+  check_extract_field(.; "extract_dir"; ""; "\\A[A-Za-z0-9._-]+\\z"),
+  (if has("notes") then
+    .notes |
+    if type == "string" then empty
+    elif type == "array" and all(.[]; type == "string") then empty
+    else "notes must be a string or array of strings" end
+  else empty end),
+  check_checkver,
+  check_autoupdate,
+  (if has("bin") then check_bin(.bin; "") else empty end),
+  (if has("architecture") then check_architecture
+   else
+     check_url_hash_pair(.; " (top level, no architecture block)"),
+     (if has("bin") then empty else "missing bin" end)
+   end);
+
+def problems:
+  if length == 0 then "empty manifest file"
+  elif length > 1 then "manifest must contain exactly one JSON object"
+  elif (.[0] | type) != "object" then "manifest root must be a JSON object"
+  else .[0] | check_manifest end;
+
+(try reduce problems as $problem ({count: 0, lines: []};
+  .count += 1 | if .count <= 50 then .lines += [$problem] else . end)
+ catch ("" | halt_error(6))) |
+if .count == 0 then "ok: \($file)"
+else
+  (.lines[] | "\($file): \(.)"),
+  (if .count > 50 then "\($file): ... (\(.count - 50) additional errors omitted)" else empty end),
+  ("" | halt_error(1))
+end

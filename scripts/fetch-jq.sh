@@ -10,8 +10,17 @@ case "$(uname -sm)" in
   *) echo "No jq release pin for $(uname -sm)" >&2; exit 1 ;;
 esac
 cd "$dir"
-curl -fsSL --proto '=https' --max-time 120 --retry 2 -o jq.download \
-  "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$asset"
+MAX_BYTES=20971520
+rm -f jq.download-ok
+trap 'rm -f jq.download jq.download-ok' 0
+# A success marker carries curl status across the POSIX shell pipeline.
+(curl -fsSL --proto '=https' --max-time 120 --max-filesize "$MAX_BYTES" \
+  "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$asset" &&
+  : > jq.download-ok) | head -c "$((MAX_BYTES + 1))" > jq.download
+if [ "$(wc -c < jq.download)" -gt "$MAX_BYTES" ] || [ ! -f jq.download-ok ]; then
+  echo "jq download failed or exceeded $MAX_BYTES bytes" >&2
+  exit 1
+fi
 if command -v sha256sum >/dev/null 2>&1; then
   printf '%s  jq.download\n' "$sum" | sha256sum -c -
 else
