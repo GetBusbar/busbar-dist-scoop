@@ -435,6 +435,8 @@ accept build-metadata-in-x86-filename release-full '.version = "1.6.0+build.1" |
 accept build-metadata-with-target-token release-full '.version = "1.6.0+ci-static" | .architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0+ci-static/busbar-1.6.0+ci-static-x86_64-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-$version-x86_64-pc-windows-msvc.zip"'
 reject checkver-replace-lookbehind release-full '.checkver = {"url":"https://getbusbar.com/releases","regex":"(?<=release:)v([0-9.]+)","replace":"$1"}' 'checkver.replace cannot be combined with lookaround assertions in checkver regex'
 reject percent-encoded-stale-version release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.5%2E5/busbar-x86_64-pc-windows-msvc.zip"' 'url under architecture.64bit references version "1.5.5" instead of manifest version "1.6.0"'
+reject percent-encoded-wrong-arch release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-a%61rch64-pc-windows-msvc.zip"' 'wrong-architecture download asset under architecture.64bit'
+reject conflicting-arch-hashes-same-url release-full '.architecture.arm64 = {"url":.architecture["64bit"].url,"hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}' 'conflicting sha256 hashes for download url:'
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||
