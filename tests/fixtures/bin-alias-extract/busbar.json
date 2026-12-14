@@ -6,7 +6,7 @@
     "identifier": "Apache-2.0",
     "url": "https://www.apache.org/licenses/LICENSE-2.0"
   },
-  "url": "https://getbusbar.com/download/busbar/1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip",
+  "url": "https://getbusbar.com/download/busbar/1.6.0-rc.1/busbar-1.6.0-rc.1-x86_64-pc-windows-msvc.zip",
   "hash": "1111111111111111111111111111111111111111111111111111111111111111",
   "extract_dir": "busbar-1.6.0-rc.1-x86_64-pc-windows-msvc",
   "bin": [

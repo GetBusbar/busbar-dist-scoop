@@ -306,6 +306,27 @@ def check_bin($val; $where):
   end;
 def bin_targets:
   download_urls | if type == "array" then .[0] else . end | strings;
+def url_embedded_versions($want):
+  ($want | split("-")[0]) as $want_core |
+  (split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0))) as $segs |
+  [
+    # Directory segments: exact tag/version segment like /v1.6.0/ or /1.6.0-rc.1/.
+    ($segs[:-1][] |
+      capture("\\Av?(?<ver>(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)\\z") |
+      .ver | select(. != $want)),
+    # Filename segment: check embedded core X.Y.Z and explicit prerelease tokens without
+    # misreading platform/arch suffixes (e.g. -windows, -x86_64) as semver prereleases.
+    (($segs[-1] // "") |
+      sub("(?:\\.tar\\.(?:gz|xz|bz2|zst)|\\.(?:zip|exe|msi|7z|rar|nupkg|tgz|txz|tbz2|whl))\\z"; ""; "i") |
+      scan("(?:\\A|[-_])v?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc|pre|dev|nightly|preview)(?:\\.[0-9A-Za-z]+|[0-9]+)*)?)(?=\\z|[-_])") |
+      .[0] | select(if contains("-") then . != $want else . != $want_core end))
+  ] | unique;
+def check_url_version($url; $ver; $where):
+  select($ver | is_semver) |
+  ($ver | split("+")[0]) as $want |
+  ($url | download_urls | strings | select(is_https_url) |
+    url_embedded_versions($want)[] |
+    "url\($where) references version \(. | display) instead of manifest version \($ver | display)");
 def check_download_contents($url; $bin; $extract_dir; $where):
   [$url | download_urls] as $urls |
   select(($urls | length) > 0 and all($urls[]; is_https_url)) |
@@ -962,6 +983,7 @@ def check_architecture:
             check_extract_field(.; "extract_dir"; $where; "\\A[A-Za-z0-9._-]+\\z"),
             check_download_contents(.url // $root.url; .bin // $root.bin;
                                     .extract_dir // $root.extract_dir; $where),
+            check_url_version(.url // $root.url; $root.version; $where),
             (if has("bin") then
                check_bin(.bin; $where)
              elif ($root | has("bin") | not) then "missing bin\($where)"
@@ -997,12 +1019,14 @@ def check_manifest:
      check_architecture,
      (select(.architecture | objects | has("32bit") and has("64bit") and has("arm64") | not) |
        check_download_contents(.url; .bin; .extract_dir; " (top-level defaults)"),
+       check_url_version(.url; .version; " (top-level defaults)"),
        (if (.url != null or .hash != null) and (has("bin") | not) then
           "missing bin (top-level defaults)"
         else empty end))
    else
      check_url_hash_pair(.; " (top level, no architecture block)"; .version),
      check_download_contents(.url; .bin; .extract_dir; " (top level, no architecture block)"),
+     check_url_version(.url; .version; " (top level, no architecture block)"),
      (if has("bin") then empty else "missing bin" end)
    end);
 
