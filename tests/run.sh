@@ -414,6 +414,11 @@ reject url-dotdot-host-bypass toplevel '.url = "https://github.com/GetBusbar/../
 reject url-pct-dotdot-host-bypass toplevel '.url = "https://github.com/GetBusbar/%2e%2e/attacker/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
 reject autoupdate-unapproved-host release-full '.autoupdate.architecture["64bit"].url = "https://evil.example/v$version/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must use an approved Busbar download host"
 reject autoupdate-custom-match-busbar release-full '.checkver = "v([0-9.]+)-(?<build>[0-9]+)" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$matchBuild/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must not depend on custom checkver captures"
+reject autoupdate-custom-match-header-busbar release-full '.checkver = "v([0-9.]+)-(?<header>[0-9]+)" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$matchHeader/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must not depend on custom checkver captures"
+reject autoupdate-version-only-in-fragment release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-x86_64-pc-windows-msvc.zip#/$version.zip"' "url under autoupdate.architecture.64bit must contain the \$version placeholder"
+reject thumbv7a-under-64bit release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-thumbv7a-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-thumbv7a-pc-windows-msvc.zip"' "wrong-architecture download asset"
+reject checkver-pcre-verb toplevel '.checkver = "(*FAIL)|v([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+reject bin-array-empty-string toplevel '.bin = ["busbar.exe", ""]' "unsafe path in bin:"
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||

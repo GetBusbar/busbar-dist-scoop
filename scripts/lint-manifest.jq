@@ -244,7 +244,7 @@ def check_bin_alias($where):
   end;
 def bin_shim_names:
   (if type == "array" then .[] else . end) |
-  if type == "string" then path_segments | last | ascii_downcase | sub("\\.exe\\z"; "")
+  if type == "string" then (path_segments | last // empty) | ascii_downcase | sub("\\.exe\\z"; "")
   elif type == "array" then .[1] | strings | ascii_downcase
   else empty end;
 def url_source_filename:
@@ -260,12 +260,12 @@ def is_approved_busbar_download_url:
 def is_wrong_arch_download($where):
   [url_source_filename, download_filename] | any(
     if ($where | test("arm64")) then
-      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[3-6]86)(?:[-_.]|$)")
+      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[3-6]86|thumb[a-z0-9]*|armv[0-9]+[a-z0-9]*|riscv[0-9]*)(?:[-_.]|$)")
     elif ($where | test("32bit")) then
-      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|aarch64|arm64)(?:[-_.]|$)")
+      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|aarch64|arm64|thumb[a-z0-9]*|riscv64)(?:[-_.]|$)")
     else
-      # 64bit and top-level/root downloads must not target ARM64 or 32-bit x86.
-      test("(?i)(?:^|[-_.])(?:aarch64|arm64|i[3-6]86|x86(?![_-]?64))(?:[-_.]|$)")
+      # 64bit and top-level/root downloads must not target ARM/Thumb/RISC-V/32-bit x86.
+      test("(?i)(?:^|[-_.])(?:aarch64|arm[a-z0-9]*|thumb[a-z0-9]*|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*|i[3-6]86|x86(?![_-]?64))(?:[-_.]|$)")
     end
   );
 def check_bin_shims($names; $where):
@@ -373,8 +373,8 @@ def has_oniguruma_syntax:
   "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
   "\\(\\?~" as $absent_group |
   # .NET treats `(?<a-b>...)` and `(?'a-b'...)` as balancing groups requiring a defined `b`,
-  # and rejects Python/Oniguruma `(?P<name>...)` / `(?P=name)` syntax.
-  "\\(\\?(?:<(?![=!])[^>]*-[^>]*>|'[^']*-[^']*'|P[<=])" as $non_dotnet_group |
+  # and rejects Python/Oniguruma `(?P<name>...)` / `(?P=name)` and `(*VERB)` syntax.
+  "\\((?:\\?(?:<(?![=!])[^>]*-[^>]*>|'[^']*-[^']*'|P[<=])|\\*[A-Za-z_])" as $non_dotnet_group |
   # Consume escapes, classes, and comments before checking group and quantifier syntax.
   any(scan("\($escape)|\\[\\^?\\]?(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\(regex_comment)|\($possessive)|\($absent_group)|\($non_dotnet_group)");
     (test($word_escape) and (test("\\A\($allowed_escape)\\z") | not)) or
@@ -824,11 +824,12 @@ def check_update_fields($where; $target; $root; $root_update; $captures; $curren
     check_update_downloads(.url; $manifest_url // $root.url; $target.bin // $root.bin;
       $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $captures; $current; $where),
     (.url | if type == "array" then .[] else . end |
-      select(is_https_url and (contains("$version") | not)) |
+      select(is_https_url and ((split("#")[0] | contains("$version")) | not)) |
       "url under \($where) must contain the $version placeholder"),
     (if (($file | split("/") | last) == "busbar.json") then
-      (.url | download_urls | strings |
-        select(test("\\$match(?!Head|Tail)[A-Za-z0-9_]+")) |
+      (.url | download_urls | strings | . as $template |
+        select(any($captures | keys_unsorted[]; . as $key | $template | contains("$" + $key)) or
+          test("\\$match(?!(?:Head|Tail)(?![A-Za-z0-9_]))[A-Za-z0-9_]+")) |
         "url under \($where) must not depend on custom checkver captures (breaks pinned-version installs): \(. | display)")
      else empty end),
     (if ($manifest_url | type == "string" or type == "array") and
