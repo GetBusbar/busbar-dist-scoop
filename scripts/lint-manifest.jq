@@ -571,6 +571,8 @@ def check_checkver_capture_names:
     "checkver capture name is locale-sensitive under Turkish title casing: \(display)");
 def github_repo_url:
   type == "string" and test("\\Ahttps://(www\\.)?github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z"; "i");
+def github_api_url:
+  is_https_url and test("\\Ahttps://api\\.github\\.com/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/.+\\z"; "i");
 def github_checkver_regex: "(?:v|V)?([0-9.-]+)";
 def check_checkver:
   if has("checkver") then
@@ -584,9 +586,11 @@ def check_checkver:
       (if (has("github") | not) then
         if (.url | is_https_url | not) then "checkver.url must be an https:// URL" else empty end
        else empty end),
-      (if has("github") and (.github |
-        (github_repo_url or (is_https_url and test("\\Ahttps://api\\.github\\.com/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/.+\\z"; "i"))) | not) then
+      (if has("github") and (.github | (github_repo_url or github_api_url) | not) then
         "checkver.github must be a GitHub repository or repository API URL"
+       else empty end),
+      (if has("github") and (has("jsonpath") or has("jp")) and (.github | github_api_url | not) then
+        "checkver.github with jsonpath or jp requires an https://api.github.com/repos/... URL"
        else empty end),
       (. as $check |
         if any(["jsonpath", "jp", "regex", "re", "xpath"][]; . as $key | $check | has($key)) then

@@ -894,6 +894,13 @@ plain-apostrophe-flow:
   artifacts: { paths: [logs/team's-build.log] }
   timeout: 3h
   tags: [busbar]
+
+plain-apostrophe-multiline-comment:
+  artifacts: {
+    paths: [logs/team's-build.log] # [
+  }
+  timeout: 3h
+  tags: [busbar]
 EOF_YAML
 if ! out=$(sh "$policy" "$work/quoted-flow-value.yml" 2>&1); then
   echo "FAIL: CI policy must accept quoted flow values containing policy keywords: $out"
@@ -1632,16 +1639,24 @@ exit 1;
 EOF_SIGNAL_WC
 chmod +x "$work/signal-bin/wc" || exit 1
 if ! PATH="$work/signal-bin:$PATH" TMPDIR="$work/snapshots" SIGNAL_TEST="$work" \
-    perl -e '
+    perl -MPOSIX=WNOHANG -e '
       my $pid = fork();
       defined $pid or die "fork: $!";
-      if (!$pid) { exec @ARGV or die "exec: $!"; }
+      if (!$pid) { setpgrp(0, 0); exec @ARGV or die "exec: $!"; }
       my $reaped = 0;
       $SIG{ALRM} = sub {
         if (!$reaped) {
-          kill "TERM", $pid;
-          waitpid($pid, 0);
-          $reaped = 1;
+          kill "TERM", $pid, -$pid;
+          for (1..50) {
+            my $w = waitpid($pid, WNOHANG);
+            if ($w == $pid || $w == -1) { $reaped = 1; last; }
+            select undef, undef, undef, 0.02;
+          }
+          if (!$reaped) {
+            kill "KILL", $pid, -$pid;
+            waitpid($pid, 0);
+            $reaped = 1;
+          }
         }
         die "linter did not cancel validation promptly\n";
       };
@@ -1702,6 +1717,13 @@ reject top-level-fallback-missing-bin release-full '
   del(.bin) |
   .architecture."64bit" = {bin: "busbar.exe"}
 ' "missing bin (top-level defaults)"
+
+reject github-repo-jsonpath release-full '
+  .checkver = {github: "https://github.com/GetBusbar/busbar", jsonpath: "$.tag_name"}
+' "checkver.github with jsonpath or jp requires an https://api.github.com/repos/... URL"
+accept github-api-jsonpath release-full '
+  .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar/releases/latest", jsonpath: "$.tag_name"}
+'
 
 expect_lint_output 1 "FAIL: bucket directory argument must not be empty" sh "$lint" --require-manifests ""
 expect_lint_output 1 "FAIL: REQUIRE_MANIFESTS must be 0 or 1" env REQUIRE_MANIFESTS=2 sh "$lint" "$valid"
