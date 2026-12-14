@@ -389,6 +389,10 @@ accept checkver-www-github toplevel '.checkver = "github" | .homepage = "https:/
 reject checkver-non-github toplevel '.checkver = "github"' "checkver github shorthand requires a GitHub repository homepage"
 accept checkver-regex toplevel '.checkver = "version ([0-9.]+)"'
 accept checkver-named-capture toplevel '.checkver = "(?<version>[0-9.]+)"'
+accept checkver-lookbehind-hyphen toplevel '.checkver = "(?<=busbar-v)([0-9.]+)"'
+reject checkver-balancing-angle toplevel '.checkver = "(?<foo-bar>1) ([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-balancing-quote toplevel ".checkver = \"(?'foo-bar'1) ([0-9.]+)\"" "checkver string must be a non-empty regex or github shorthand"
+reject checkver-python-named toplevel '.checkver = "(?P<version>[0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
 accept checkver-regex-comment toplevel '.checkver = "v([0-9.]+)(?# a++)"'
 reject checkver-string-case-collision toplevel '.checkver = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
 reject checkver-object-case-collision release-full 'del(.checkver.jsonpath) | .checkver.regex = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
