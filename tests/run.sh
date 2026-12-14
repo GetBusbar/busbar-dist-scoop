@@ -372,6 +372,12 @@ accept update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets[
 reject invalid-update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets["' "autoupdate.hash.jsonpath must be a valid JSONPath"
 reject invalid-update-hash-jp release-full '.autoupdate.architecture["64bit"].hash.jp = "$."' "autoupdate.architecture.64bit.hash.jp must be a valid JSONPath"
 accept update-hash-xpath release-full '.autoupdate.hash.xpath = "//asset[@name=\"$basename\"]/sha256"'
+reject xpath-variable release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@name = $release]/version"' "checkver.xpath must be a valid version extractor"
+reject update-architecture-hash-with-root-hash release-full '
+  . + .architecture["64bit"] | .architecture["64bit"] = {} |
+  .autoupdate.url = .autoupdate.architecture["64bit"].url |
+  .autoupdate.architecture["64bit"] = {hash: {mode: "download"}}
+' "hash under autoupdate.architecture.64bit is ignored when the manifest has a root hash"
 reject update-hash-conflicting-selectors release-full '.autoupdate.hash.jp = "$.sha256" | .autoupdate.hash.xpath = "//sha256"' "autoupdate.hash cannot combine JSONPath and XPath"
 reject invalid-update-hash-xpath release-full '.autoupdate.hash.xpath = "string(//sha256)"' "autoupdate.hash.xpath must be a valid XPath node selection"
 accept update-hash-regex release-full '.autoupdate.hash.regex = "^$sha256\\s+\\*?$basename$"'
@@ -379,6 +385,7 @@ reject update-hash-jsonpath-regex release-full '.autoupdate.hash.jsonpath = "$.s
 reject update-hash-jsonpath-find release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.find = "^$sha256$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
 reject update-hash-xpath-regex release-full '.autoupdate.hash.xpath = "//sha256" | .autoupdate.hash.regex = "^$sha256$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
 reject update-hash-regex-without-capture release-full '.autoupdate.hash.regex = "^[a-f0-9]{64}$"' "autoupdate.hash.regex must be a valid Scoop regex template"
+reject update-hash-regex-named-capture release-full '.autoupdate.hash.regex = "(?<version>[a-f0-9]{64})"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-find-without-capture release-full '.autoupdate.hash.find = "^$basename$"' "autoupdate.hash.find must be a valid Scoop regex template"
 accept update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "(?:$sha512|$sha1|$md5):$url/$version/$matchHead/$match1/$1/$9$"'
 reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
@@ -397,6 +404,11 @@ expect_fail reserved-alias 'reserved Windows device name in bin alias: "Lpt9.txt
 reject reserved-shim toplevel '.bin = "bin/COM1.busbar.exe"' "reserved Windows device name in bin:"
 reject reserved-bin-directory toplevel '.bin = "CON/busbar.exe"' "reserved Windows device name in bin:"
 reject reserved-extract-directory toplevel '.extract_dir = "NUL"' "unsafe path in extract_dir"
+reject overlong-download-leaf toplevel '.url = ("https://getbusbar.com/" + ("a" * 256))' "invalid Windows download destination filename"
+reject overlong-relative-segment toplevel '.extract_dir = ("sub/" + ("a" * 256) + "/bin")' "unsafe path in extract_dir"
+reject overlong-implicit-shim toplevel '.bin = (("a" * 251) + ".exe")' "bin shim filename exceeds 255 characters"
+reject overlong-explicit-shim toplevel '.bin = [["busbar.exe", (("a" * 247) + ".exe")]]' "bin shim filename exceeds 255 characters"
+accept max-length-components toplevel '.url = ("https://getbusbar.com/" + ("a" * 255)) | .extract_dir = ("a" * 255) | .bin = (("a" * 250) + ".exe")'
 reject reserved-nested-extract-directory toplevel '.extract_dir = "sub/prn.txt"' "unsafe path in extract_dir"
 reject reserved-update-extract-directory release-full '.autoupdate.extract_dir = "NUL/$version"' "unsafe path in extract_dir under autoupdate"
 reject reserved-update-extract-stem release-full '.autoupdate.extract_dir = "sub/NUL.$version"' "unsafe path in extract_dir under autoupdate"
@@ -729,6 +741,17 @@ if ! out=$(sh "$policy" "$work/root-variable-keywords.yml" 2>&1); then
   fail=1
 fi
 
+for quote in '"' "'"; do
+  awk -v q="$quote" '{ sub(/^  rules:$/, "  " q "rules" q ":"); print }' \
+    "$ci/allowed-tags.yml" > "$work/workflow-quoted-rules.yml" || exit 1
+  if ! out=$(sh "$policy" "$work/workflow-quoted-rules.yml" 2>&1); then
+    echo "FAIL: CI policy must accept quoted workflow.rules: $out"
+    fail=1
+  fi
+done
+awk '{ print } /^  rules:$/ { print "  \"rules\":" }' \
+  "$ci/allowed-tags.yml" > "$work/workflow-duplicate-rules.yml" || exit 1
+expect_policy_fail "$work/workflow-duplicate-rules.yml" "duplicate workflow.rules list"
 awk '{ sub(/ \|\| \$CI_PIPELINE_SOURCE/, " \&\& $CI_PIPELINE_SOURCE"); print }' "$ci/allowed-tags.yml" > "$work/workflow-and.yml"
 expect_policy_fail "$work/workflow-and.yml" "incorrect workflow.rules routing or rule order"
 awk '!/variables: \{BUSBAR_POOL_SUFFIX:/' "$ci/allowed-tags.yml" > "$work/workflow-no-suffix.yml"
@@ -770,7 +793,10 @@ printf '%s\n' "$bytes"
 EOF_WC
 cat > "$work/mock-bin/sha256sum" <<'EOF_CHECKSUM'
 #!/bin/sh
-: > checksum-called
+if [ "${0##*/}" = shasum ]; then
+  [ "$#" -eq 4 ] && [ "$1" = -a ] && [ "$2" = 256 ] || exit 1
+  shift 2
+fi
 case "$(uname -sm)" in
   'Darwin arm64')  sum=2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e ;;
   'Darwin x86_64') sum=e94b266e3c26690550006abe63152b782280f4e14374accdf04cbde844f00bc0 ;;
@@ -783,6 +809,7 @@ awk -v expected="$sum  jq.download" '
   NR != 1 || $0 != expected { invalid = 1 }
   END { exit (invalid || NR != 1) }
 ' || exit 1
+: > checksum-called
 [ "$DOWNLOAD_CASE" != bad-checksum ]
 EOF_CHECKSUM
 chmod +x "$work/mock-bin/curl" "$work/mock-bin/sha256sum" "$work/mock-bin/wc" || exit 1
@@ -819,6 +846,56 @@ if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
 else
   echo "FAIL: jq bootstrap must accept a completed transfer with a passing checksum: $out"
   fail=1
+fi
+
+mkdir "$work/shasum-bin" "$work/shasum-download" || exit 1
+for utility in awk chmod head mv rm uname; do
+  utility_path=$(command -v "$utility") || exit 1
+  ln -s "$utility_path" "$work/shasum-bin/$utility" || exit 1
+done
+for mock in curl wc; do
+  ln -s "$work/mock-bin/$mock" "$work/shasum-bin/$mock" || exit 1
+done
+ln -s "$work/mock-bin/sha256sum" "$work/shasum-bin/shasum" || exit 1
+if out=$(PATH="$work/shasum-bin" DOWNLOAD_CASE=bad-checksum \
+    /bin/sh "$root/scripts/fetch-jq.sh" "$work/shasum-download" 2>&1) ||
+  [ ! -f "$work/shasum-download/checksum-called" ] || [ -e "$work/shasum-download/jq.download" ] ||
+  [ -e "$work/shasum-download/jq.download-ok" ] || [ -e "$work/shasum-download/jq" ]; then
+  echo "FAIL: jq bootstrap must discard a download when shasum fails: $out"
+  fail=1
+fi
+rm -f "$work/shasum-download/checksum-called" || exit 1
+if out=$(PATH="$work/shasum-bin" DOWNLOAD_CASE=complete \
+    /bin/sh "$root/scripts/fetch-jq.sh" "$work/shasum-download" 2>&1) &&
+  [ -f "$work/shasum-download/checksum-called" ] && [ -x "$work/shasum-download/jq" ] &&
+  [ "$(cat "$work/shasum-download/jq")" = complete ]; then
+  echo "ok: jq bootstrap verifies a completed download with shasum"
+else
+  echo "FAIL: jq bootstrap must install a download when shasum passes: $out"
+  fail=1
+fi
+
+mkdir "$work/empty-bucket" || exit 1
+if out=$(sh "$root/scripts/lint-manifests.sh" "$work/empty-bucket" 2>&1) &&
+  printf '%s\n' "$out" | grep -Fq 'no manifests in'; then
+  echo "ok: empty bucket passes default lint before initial release"
+else
+  echo "FAIL: empty bucket must pass default lint: $out"
+  fail=1
+fi
+if out=$(sh "$root/scripts/lint-manifests.sh" --require-manifests "$work/empty-bucket" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fq 'no manifests found in'; then
+  echo "FAIL: --require-manifests must fail on an empty bucket: $out"
+  fail=1
+else
+  echo "ok: --require-manifests refuses an empty bucket"
+fi
+if out=$(REQUIRE_MANIFESTS=1 sh "$root/scripts/lint-manifests.sh" "$work/empty-bucket" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fq 'no manifests found in'; then
+  echo "FAIL: REQUIRE_MANIFESTS=1 must fail on an empty bucket: $out"
+  fail=1
+else
+  echo "ok: REQUIRE_MANIFESTS=1 refuses an empty bucket"
 fi
 
 exit "$fail"

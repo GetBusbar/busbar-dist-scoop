@@ -35,7 +35,7 @@ def bad_rel_path($seg_re):
   or test("[\\\\/]\\z")
   or contains(":")
   or test("[\\x00-\\x1f\\x7f]")
-  or (path_segments | any(test("[. ]\\z") or (test($seg_re) | not)))
+  or (path_segments | any(length > 255 or test("[. ]\\z") or (test($seg_re) | not)))
   or reserved_path;
 def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
 def bad_template_rel_path: bad_rel_path("\\A[A-Za-z0-9._$-]+\\z");
@@ -50,7 +50,7 @@ def check_download_url($where):
       "invalid Windows download destination filename\($where): reserved Windows device name \(. | display)"
     elif test("[^\\x00-\\x7f]") then
       "non-ASCII download destination filename\($where): \(. | display)"
-    elif . == "" or test("[. ]\\z|[<>:\"\\\\|?*[:cntrl:]]") then
+    elif . == "" or length > 255 or test("[. ]\\z|[<>:\"\\\\|?*[:cntrl:]]") then
       "invalid Windows download destination filename\($where): \(. | display)"
     else empty end
   else "url\($where) must be an https:// URL: \(. | display)" end;
@@ -120,12 +120,14 @@ def bin_shim_names:
   elif type == "array" then .[1] | strings | ascii_downcase
   else empty end;
 def check_bin_shims($names; $where):
-  if ($names | length) != ($names | unique | length) then "duplicate bin shim name\($where)"
-  else empty end;
+  (if ($names | length) != ($names | unique | length) then "duplicate bin shim name\($where)"
+   else empty end),
+  (if any($names[]; (. + ".shim" | length) > 255) then "bin shim filename exceeds 255 characters\($where)"
+   else empty end);
 def check_bin($val; $where):
   if ($val | type) == "string" then
     if $val == "" then "missing bin\($where)"
-    else ($val | check_bin_target($where)) end
+    else check_bin_shims([$val | bin_shim_names]; $where), ($val | check_bin_target($where)) end
   elif ($val | type) == "array" then
     if ($val | length) == 0 then "bin\($where) must be non-empty"
     else
@@ -189,16 +191,19 @@ def has_oniguruma_syntax:
 def is_regex:
   is_nonempty_str and (has_oniguruma_syntax | not) and
   (. as $pattern | try ("" | test($pattern) | true) catch false);
-def has_capture:
+def regex_captures:
   # The empty alternative lets jq report the compiled capture slots without sample input.
-  ("|" + .) as $pattern | "" | match($pattern).captures | any(.name == null or .name == "version");
+  ("|" + .) as $pattern | "" | match($pattern).captures;
+def has_capture: regex_captures | any(.name == null or .name == "version");
+# .NET numbers unnamed groups before assigning numbers to named groups.
+def has_checksum_capture: regex_captures | any(.name == null);
 
 def xpath_name: "[\\p{L}_][\\p{L}\\p{M}\\p{N}_.\u00b7\u203f\u2040-]*";
 def xpath_qname: xpath_name + "(?::" + xpath_name + ")?";
 def xpath_tokens:
   "[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+" as $number |
   xpath_qname as $name |
-  " +|'[^']*'|\"[^\"]*\"|\\$\($name)|\($name)(?::\\*)?|\($number)|//|\\.\\.|::|!=|<=|>=|[][()/.,@*|=<>+\\-]" as $token |
+  " +|'[^']*'|\"[^\"]*\"|\($name)(?::\\*)?|\($number)|//|\\.\\.|::|!=|<=|>=|[][()/.,@*|=<>+\\-]" as $token |
   [scan($token)] as $tokens |
   if ($tokens | join("")) == . then $tokens | map(select(startswith(" ") | not))
   else error("invalid XPath token") end;
@@ -264,7 +269,7 @@ def xpath_expr:
               then nodes else step | path_tail end
     elif .[0] == "//" then .[1:] | step | path_tail
     elif .[0] == "(" then .[1:] | xpath_expr | .rest |= xpath_take(")") | filter_tail
-    elif (.[0] // "" | test("\\A(?:['\"$0-9]|\\.[0-9])")) then
+    elif (.[0] // "" | test("\\A(?:['\"0-9]|\\.[0-9])")) then
       .[1:] | scalar
     elif .[1] == "(" and (.[0] | (xpath_node_type | not) and test("\\A\(xpath_qname)\\z")) then
       .[0] as $function |
@@ -375,7 +380,7 @@ def is_hash_regex_template:
   is_nonempty_str and
   (gsub("\\$(?:sha256|sha512|sha1|md5|checksum|base64)(?![A-Za-z0-9_])"; "([0-9a-f]+)") |
    gsub("\\$(?:baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*|[1-9])(?![A-Za-z0-9_])"; "x") |
-   is_regex and has_capture);
+   is_regex and has_checksum_capture);
 def check_update_hash($where):
   if type != "object" then "\($where) must be an object"
   else
@@ -459,6 +464,9 @@ def check_autoupdate:
             if type != "object" then "\($where) must be an object"
             else
               unknown_fields(["url", "hash", "extract_dir"]; $where),
+              (if ($manifest | has("hash")) and has("hash") then
+                "hash under \($where) is ignored when the manifest has a root hash"
+               else empty end),
               (if ($manifest | has("url")) and has("url") then
                 "url under \($where) is ignored when the manifest has a root url"
                else empty end),
