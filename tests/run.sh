@@ -7,10 +7,20 @@ lint="$root/scripts/lint-manifests.sh"
 fx="$root/tests/fixtures"
 fail=0
 
+display_path() {
+  jq -nr --arg path "$1" '$path | @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
+    if .control == "\u2028" then "\\u2028"
+    elif .control == "\u2029" then "\\u2029"
+    else (.control | explode[0] - 128) as $offset |
+      "\\u00\("89"[($offset / 16 | floor):][:1])\("0123456789abcdef"[($offset % 16):][:1])"
+    end)'
+}
+
 expect_pass() {
   base=${2:-$fx}
+  expected_path=$(display_path "$base/$1/busbar.json") || exit 1
   if out=$(sh "$lint" "$base/$1" 2>&1) &&
-    printf '%s\n' "$out" | grep -Fxq "ok: $base/$1/busbar.json"; then
+    printf '%s\n' "$out" | grep -Fxq "ok: $expected_path"; then
     echo "ok: $1 passes"
   else
     echo "FAIL: $1 must lint its manifest: $out"
@@ -20,11 +30,12 @@ expect_pass() {
 
 expect_fail() {
   base=${3:-$fx}
+  expected_path=$(display_path "$base/$1/busbar.json") || exit 1
   if out=$(sh "$lint" "$base/$1" 2>&1); then
     echo "FAIL: $1 must be refused"
     fail=1
   elif printf '%s\n' "$out" |
-    PREFIX="$base/$1/busbar.json: $2" awk 'index($0, ENVIRON["PREFIX"]) == 1 { found=1 } END { exit !found }'; then
+    PREFIX="$expected_path: $2" awk 'index($0, ENVIRON["PREFIX"]) == 1 { found=1 } END { exit !found }'; then
     echo "ok: $1 refused ($2)"
   else
     echo "FAIL: $1 refused without the expected file diagnostic ($2): $out"
@@ -86,6 +97,10 @@ accept() {
   expect_pass "$1" "$work"
 }
 
+escaped_dir=$(printf 'escaped-"\\\n\302\205\342\200\250')
+accept "$escaped_dir/pass" toplevel '.'
+reject "$escaped_dir/fail" toplevel 'del(.version)' "missing version"
+
 mkdir -p "$work/empty-json" "$work/multiple-json" "$work/nested/windows" \
   "$work/dangling" "$work/directory-link" "$work/manifest-link" "$work/case" || exit 1
 : > "$work/empty-json/busbar.json"
@@ -107,6 +122,16 @@ expect_fail multiple-json "manifest must contain exactly one JSON object" "$work
 mkdir "$work/oversized-manifest" "$work/broken-jq" || exit 1
 dd if=/dev/zero of="$work/oversized-manifest/busbar.json" bs=1048577 count=1 2>/dev/null || exit 1
 expect_fail oversized-manifest "manifest exceeds maximum size of 1048576 bytes" "$work"
+fixture snapshot-manifest toplevel '.'
+mkdir "$work/snapshot-bin" || exit 1
+cat > "$work/snapshot-bin/wc" <<'EOF_WC'
+#!/bin/sh
+command -p wc "$@" && printf 'invalid JSON\n' > "$MANIFEST_TO_REPLACE"
+EOF_WC
+chmod +x "$work/snapshot-bin/wc" || exit 1
+PATH="$work/snapshot-bin:$PATH" MANIFEST_TO_REPLACE="$work/snapshot-manifest/busbar.json" \
+  expect_pass snapshot-manifest "$work"
+
 printf '#!/bin/sh\nexit 126\n' > "$work/broken-jq/jq" || exit 1
 chmod +x "$work/broken-jq/jq" || exit 1
 if out=$(PATH="$work/broken-jq:$PATH" sh "$lint" "$fx/empty" 2>&1) ||
@@ -262,19 +287,28 @@ accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver
 accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/rss/channel/item[1]/title"'
 accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@stable=\"true\"]/version/text()"'
 accept xpath-tag release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//tag[1]"'
-accept xpath-union release-full '.checkver.xpath = "(//tag | /root/version)[1]"'
+accept xpath-union release-full 'del(.checkver.jsonpath) | .checkver.xpath = "(//a | //b)[1]"'
+accept xpath-predicate-union release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@a | @b]/version"'
+accept xpath-regex-postprocess release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//version" | .checkver.re = "v([0-9.]+)"'
+accept jsonpath-regex-postprocess release-full '.checkver.regex = "v([0-9.]+)"'
+reject checkver-conflicting-selectors release-full '.checkver.xpath = "//version"' "checkver cannot combine JSONPath and XPath"
 accept xpath-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//child::ns:release[contains(@name, \"[]()\") and position() <= 2]/@version"'
-accept xpath-nested-functions release-full '.checkver.xpath = "//release[local-name() = concat(substring(@name, 1, 2), string(), \"x\")]/version"'
+accept xpath-nested-functions release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[local-name() = concat(substring(@name, 1, 2), string(), \"x\")]/version"'
 for xpath in '//tag[1' '//tag]' 'string(//tag' 'string(//tag[1])' '1 + 2' '//tag)' '//tag[@name="release]' \
     '//tag[]' '//tag/' '//tag//' '//tag[1 and]' '//tag !=' '//tag |' \
     '//child:::tag' '//bogus::tag' '//bad%name' '//ns:1tag' \
-    '//release[contains(@name)]/version' '//release[unknown_fn()]/version'; do
+    '//release[contains(@name)]/version' '//release[unknown_fn()]/version' \
+    '//release[1 | 2]/version' '//release["a" | "b"]/version' '//release[@a | string(@b)]/version' \
+    '//release[@a | (1 + 2)]/version' '//release[(@a = @b) | @c]/version' \
+    '//release[(@a and @b) | @c]/version'; do
   reject invalid-xpath release-full "del(.checkver.jsonpath) | .checkver.xpath = $(jq -n --arg xpath "$xpath" '$xpath')" \
     "checkver.xpath must be a valid version extractor"
 done
 reject xpath-control release-full '.checkver.xpath = "//tag[\u00011]"' "checkver.xpath must be a valid version extractor"
 accept jsonpath-recursive-filter release-full '.checkver.jp = "$..assets[?(@.size >= 1 && @.name == \u0027a]b\u0027)][\u0027version\u0027]"'
 accept jsonpath-regex-filter release-full '.checkver.jp = "$.assets[?(@.name =~ /\\.zip$/i)].version"'
+reject jsonpath-invalid-regex release-full '.checkver.jsonpath = "$.releases[?(@.tag =~ /[unclosed/)].tag"' "checkver.jsonpath must be a valid version extractor"
+reject jsonpath-second-invalid-regex release-full '.checkver.jsonpath = "$.releases[?(@.tag =~ /v/ && @.name =~ /a\\K/)].tag"' "checkver.jsonpath must be a valid version extractor"
 accept jsonpath-array release-full '.checkver.jp = "$[\u0027versions\u0027][*][0]"'
 accept jsonpath-brackets-in-literals release-full '.checkver.jp = "$.items[?(@.name =~ /x[2147483648]/)][\u0027x[::0]\u0027]"'
 for path in tag_name release.tag_name 'items[0].version' '[0].version' \
@@ -319,12 +353,17 @@ accept update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets[
 reject invalid-update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets["' "autoupdate.hash.jsonpath must be a valid JSONPath"
 reject invalid-update-hash-jp release-full '.autoupdate.architecture["64bit"].hash.jp = "$."' "autoupdate.architecture.64bit.hash.jp must be a valid JSONPath"
 accept update-hash-xpath release-full '.autoupdate.hash.xpath = "//asset[@name=\"$basename\"]/sha256"'
+reject update-hash-conflicting-selectors release-full '.autoupdate.hash.jp = "$.sha256" | .autoupdate.hash.xpath = "//sha256"' "autoupdate.hash cannot combine JSONPath and XPath"
 reject invalid-update-hash-xpath release-full '.autoupdate.hash.xpath = "string(//sha256)"' "autoupdate.hash.xpath must be a valid XPath node selection"
 accept update-hash-regex release-full '.autoupdate.hash.regex = "^$sha256\\s+\\*?$basename$"'
+accept update-hash-regex-with-selector release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.regex = "^([a-f0-9]{64})$"'
+reject update-hash-regex-without-capture release-full '.autoupdate.hash.regex = "^[a-f0-9]{64}$"' "autoupdate.hash.regex must be a valid Scoop regex template"
+reject update-hash-find-without-capture release-full '.autoupdate.hash.find = "^$basename$"' "autoupdate.hash.find must be a valid Scoop regex template"
 accept update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "(?:$sha512|$sha1|$md5):$url/$version/$matchHead/$match1/$1/$9$"'
 reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
+reject root-update-extract-with-override release-full '.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
 accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"'
 reject root-update-extract-count release-full '.extract_dir = ["bin", "doc"] | .autoupdate.extract_dir = "bin-$version"' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate"
 reject arch-update-extract-count release-full '.architecture["64bit"].extract_dir = ["bin", "doc"] | .autoupdate.architecture["64bit"].extract_dir = ["bin-$version"]' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate.architecture.64bit"
@@ -354,13 +393,19 @@ reject trailing-space-extract toplevel '.extract_dir = "sub /dir"' "unsafe path 
 reject trailing-dot-update-extract release-full '.extract_dir = "payload" | .autoupdate.extract_dir = "payload-$version."' "unsafe path in extract_dir under autoupdate"
 reject trailing-dot-arch-update-extract release-full '.architecture["64bit"].extract_dir = "payload" | .autoupdate.architecture["64bit"].extract_dir = "payload./$version"' "unsafe path in extract_dir under autoupdate.architecture.64bit"
 reject empty-dns-label toplevel '.url = "https://getbusbar..com/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
-reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP#release"] | .hash = [.hash, .hash]' "duplicate download destination filename"
+reject invalid-download-device toplevel '.url = "https://getbusbar.com/aux.zip"' "invalid Windows download destination filename"
+reject invalid-download-rename-device toplevel '.url = ["https://getbusbar.com/a.zip#/nul.zip"] | .hash = [.hash]' "invalid Windows download destination filename"
+reject invalid-download-empty-leaf toplevel '.url = "https://getbusbar.com/a.zip#/"' "invalid Windows download destination filename"
+reject invalid-download-trailing-dot toplevel '.url = "https://getbusbar.com/a.zip."' "invalid Windows download destination filename"
+reject invalid-download-illegal-char toplevel '.url = "https://getbusbar.com/a.zip#/a|b.zip"' "invalid Windows download destination filename"
+reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-rename toplevel '.url = ["https://getbusbar.com/a.zip#/same.zip", "https://getbusbar.com/b.zip#/SAME.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-rename-query toplevel '.url = ["https://getbusbar.com/a.zip#/bundle.zip?source=cdn", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-query-rename toplevel '.url = ["https://getbusbar.com/a.zip?q=1#/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-query-fragment toplevel '.url = ["https://getbusbar.com/a.zip?q=1#frag", "https://getbusbar.com/a.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-query-leaf toplevel '.url = ["https://getbusbar.com/a.zip?path=/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 accept distinct-download-renames toplevel '.url = ["https://getbusbar.com/a/bundle.zip#/a.zip", "https://getbusbar.com/b/bundle.zip#/b.zip"] | .hash = [.hash, .hash]'
+accept distinct-download-fragments toplevel '.url = ["https://getbusbar.com/bundle#1.zip", "https://getbusbar.com/bundle#2.zip"] | .hash = [.hash, .hash]'
 
 fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + tostring + ("x" * 1000))]'
 expect_fail many-errors "... (11 additional errors omitted)" "$work"
@@ -408,6 +453,56 @@ policy_job() {
   { printf '\naudit-example:\n'; cat; } >> "$work/$1.yml" || exit 1
   expect_policy_fail "$work/$1.yml" "$2"
 }
+
+policy_job retry-flow-mapping "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  retry: { max: 2, when: [runner_system_failure, stuck_or_timeout_failure] }
+EOF_YAML
+policy_job retry-flow-list "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  retry:
+    max: 2
+    when: [runner_system_failure, always]
+EOF_YAML
+policy_job retry-block-list "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  retry:
+    max: 2
+    when:
+      - scheduler_failure
+      - "script_failure"
+EOF_YAML
+policy_job retry-multiline-flow "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  retry: {
+    max: 2,
+    when: [
+      scheduler_failure,
+      stuck_or_timeout_failure
+    ]
+  }
+EOF_YAML
+
+cat "$ci/allowed-tags.yml" > "$work/allowed-retry.yml" || exit 1
+cat >> "$work/allowed-retry.yml" <<'EOF_YAML'
+
+allowed-retry:
+  timeout: 3h
+  tags: [busbar]
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - "scheduler_failure"
+EOF_YAML
+if ! out=$(sh "$policy" "$work/allowed-retry.yml" 2>&1); then
+  echo "FAIL: CI policy refused approved retry reasons: $out"
+  fail=1
+fi
 
 for duration in 'one hour' "'30 minutes'" '"2h"' '3h30m' '3h extra'; do
   policy_job short-timeout "timeout must be written in hours and be at least 3h" <<EOF_TIMEOUT

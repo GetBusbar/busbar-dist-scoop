@@ -138,6 +138,31 @@ LC_ALL=C awk '
     tag_line = tag_list = flow = block_list = 0
     tag_value = tag_anchor = saved_tags = ""
   }
+  function check_retry_reason(s, line) {
+    if (unquote(trim(s)) !~ /^(runner_system_failure|scheduler_failure)$/)
+      report(line, "retry.when allows only runner_system_failure and scheduler_failure")
+  }
+  function check_retry_when(s, line,    items, count, i) {
+    if (s ~ /^\[.*\]$/) {
+      s = trim(substr(s, 2, length(s) - 2))
+      sub(/,[[:space:]]*$/, "", s)
+      if (s == "") return
+      count = split(s, items, ",")
+      for (i = 1; i <= count; i++) check_retry_reason(items[i], line)
+    } else check_retry_reason(s, line)
+  }
+  function check_retry_mapping(s, line,    when_key, value) {
+    when_key = "(^|,)[[:space:]]*(when|\"when\"|\047when\047)[[:space:]]*:[[:space:]]*"
+    s = trim(substr(s, 2, length(s) - 2))
+    if (match(s, when_key)) {
+      value = substr(s, RSTART + RLENGTH)
+      if (value ~ /^\[/) sub(/\].*$/, "]", value)
+      else sub(/,.*$/, "", value)
+      check_retry_when(trim(value), line)
+      if (substr(s, RSTART + RLENGTH + length(value)) ~ when_key)
+        report(line, "duplicate retry.when")
+    }
+  }
   BEGIN {
     sq = sprintf("%c", 39)
     dq = sprintf("%c", 34)
@@ -163,6 +188,33 @@ LC_ALL=C awk '
       check_flow_keys(substr(s, RLENGTH))
     if (s ~ /^(-[[:space:]]+)?\?([[:space:]:]|$)/)
       report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
+
+    if (retry_flow_line) {
+      retry_value = retry_value " " s
+      if (!flow_depth) {
+        if (retry_mapping) check_retry_mapping(retry_value, retry_flow_line)
+        else check_retry_when(retry_value, retry_flow_line)
+        retry_flow_line = 0
+      }
+      next
+    }
+    if (retry_when_line) {
+      if (indent >= retry_when_indent && s ~ /^-[[:space:]]/) {
+        check_retry_reason(substr(s, 2), NR)
+        next
+      }
+      if (indent > retry_when_indent && s ~ /^\[/) {
+        if (flow_depth) {
+          retry_mapping = 0
+          retry_flow_line = NR
+          retry_value = s
+        } else check_retry_when(s, NR)
+        retry_when_line = 0
+        next
+      }
+      retry_when_line = 0
+    }
+    if (retry_line && indent <= retry_indent) retry_line = 0
 
     if (tag_line) {
       if (flow) {
@@ -299,8 +351,29 @@ LC_ALL=C awk '
       variables_indent = indent + length(s) - length(field)
     if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
         (!in_variables && !variable_mapping &&
-         value ~ /(^|[,{[:space:]])["\047]?(timeout|tags)["\047]?[[:space:]]*:/)))
+         value ~ /(^|[,{[:space:]])["\047]?(timeout|tags|retry)["\047]?[[:space:]]*:/)))
       report(NR, "CI policy fields must use block mappings")
+    if (key == "retry" && !in_variables) {
+      if (value ~ /^\{/) {
+        if (flow_depth) {
+          retry_mapping = 1
+          retry_flow_line = NR
+          retry_value = value
+        } else check_retry_mapping(value, NR)
+      } else if (value == "") {
+        retry_line = NR
+        retry_indent = indent
+      }
+    } else if (key == "when" && retry_line && !in_variables) {
+      if (value == "") {
+        retry_when_line = NR
+        retry_when_indent = indent
+      } else if (value ~ /^\[/ && flow_depth) {
+        retry_mapping = 0
+        retry_flow_line = NR
+        retry_value = value
+      } else check_retry_when(value, NR)
+    }
     if (key == "timeout" && !in_variables) {
       duration = unquote(value)
       if (duration !~ /^([3-9]|[1-9][0-9]+)[[:space:]]*(h|hours?)$/)
@@ -320,6 +393,7 @@ LC_ALL=C awk '
     }
   }
   END {
+    if (retry_flow_line) report(retry_flow_line, "incomplete retry mapping or retry.when list")
     if (tag_line) finish_list()
     finish_job()
     if (!default_suffix)
