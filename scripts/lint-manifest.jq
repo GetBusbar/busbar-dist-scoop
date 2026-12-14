@@ -42,18 +42,24 @@ def bad_template_rel_path: bad_rel_path("\\A[A-Za-z0-9._$-]+\\z");
 def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
 def download_filename:
-  split("/") | last | split("?")[0] | split("#")[0] | ascii_downcase;
+  split("/") | last | (split("?")[0] // "") | ascii_downcase;
+def check_download_url($where):
+  if is_https_url then
+    download_filename |
+    if . == "" or reserved_device or test("[. ]\\z|[<>:\"\\\\|?*[:cntrl:]]") then
+      "invalid Windows download destination filename\($where): \(. | display)"
+    else empty end
+  else "url\($where) must be an https:// URL: \(. | display)" end;
 def check_url($val; $where):
   if ($val | type) == "string" then
-    if ($val | is_https_url) then empty
-    else "url\($where) must be an https:// URL: \($val | display)" end
+    $val | check_download_url($where)
   elif ($val | type) == "array" then
     if ($val | length) == 0 then "url\($where) must not be empty"
     else
       (if ($val | length) != ($val | unique | length) then "duplicate url\($where)" else empty end),
       ([$val[] | select(is_https_url) | download_filename] |
         if length != (unique | length) then "duplicate download destination filename\($where)" else empty end),
-      ($val[] | if is_https_url then empty else "url\($where) must be an https:// URL: \(. | display)" end)
+      ($val[] | check_download_url($where))
     end
   else
     "url\($where) must be an https:// URL string or array"
@@ -192,7 +198,7 @@ def xpath_tokens:
   if ($tokens | join("")) == . then $tokens | map(select(startswith(" ") | not))
   else error("invalid XPath token") end;
 
-# Each parser consumes tokens and returns the unparsed suffix.
+# Expression parsers also report whether their result is a node-set.
 def xpath_take($token):
   if .[0] == $token then .[1:] else error("expected XPath token") end;
 def xpath_node_type:
@@ -208,10 +214,10 @@ def xpath_arity:
     "false": [0, 0], lang: [1, 1], number: [0, 1], sum: [1, 1],
     floor: [1, 1], ceiling: [1, 1], round: [1, 1]
   }[.];
-def xpath_expr($nodes_only):
+def xpath_expr:
   def predicates:
     if .[0] == "[" then
-      .[1:] | xpath_expr(false) | xpath_take("]") | predicates
+      .[1:] | xpath_expr | .rest | xpath_take("]") | predicates
     else . end;
   def node_test:
     if .[1] == "(" and (.[0] | xpath_node_type) then
@@ -235,33 +241,47 @@ def xpath_expr($nodes_only):
   def path_tail:
     if .[0] == "/" or .[0] == "//" then .[1:] | step | path_tail else . end;
   def args($count):
-    xpath_expr(false) |
+    xpath_expr | .rest |
     if .[0] == "," then .[1:] | args($count + 1)
     else {count: $count, rest: .} end;
+  def nodes: {rest: ., nodes: true};
+  def scalar: {rest: ., nodes: false};
+  def filter_tail:
+    if .nodes then .rest |= (predicates | path_tail) else . end;
   def operand:
-    if .[0] == "-" and ($nodes_only | not) then .[1:] | operand
-    elif .[0] == "/" then
+    if .[0] == "/" then
       .[1:] | if .[0] | IN(null, ")", "]", ",", "|", "=", "!=", "<", ">", "<=", ">=", "+", "-")
-              then . else step | path_tail end
-    elif .[0] == "//" then .[1:] | step | path_tail
-    elif .[0] == "(" then .[1:] | xpath_expr($nodes_only) | xpath_take(")") | predicates | path_tail
-    elif ($nodes_only | not) and (.[0] // "" | test("\\A(?:['\"$0-9]|\\.[0-9])")) then
-      .[1:] | predicates | path_tail
-    elif ($nodes_only | not) and .[1] == "(" and (.[0] | (xpath_node_type | not) and test("\\A\(xpath_qname)\\z")) then
-      (.[0] | xpath_arity) as $arity |
+              then . else step | path_tail end | nodes
+    elif .[0] == "//" then .[1:] | step | path_tail | nodes
+    elif .[0] == "(" then .[1:] | xpath_expr | .rest |= xpath_take(")") | filter_tail
+    elif (.[0] // "" | test("\\A(?:['\"$0-9]|\\.[0-9])")) then
+      .[1:] | scalar
+    elif .[1] == "(" and (.[0] | (xpath_node_type | not) and test("\\A\(xpath_qname)\\z")) then
+      .[0] as $function |
+      ($function | xpath_arity) as $arity |
       .[2:] | (if .[0] == ")" then {count: 0, rest: .} else args(1) end) |
       if $arity != null and .count >= $arity[0] and ($arity[1] == null or .count <= $arity[1]) then
-        .rest | xpath_take(")") | predicates | path_tail
+        {rest: (.rest | xpath_take(")")), nodes: ($function == "id")} | filter_tail
       else error("invalid XPath function or argument count") end
-    else step | path_tail end;
+    else step | path_tail | nodes end;
+  def union_tail:
+    if .rest[0] == "|" then
+      .nodes as $left_nodes |
+      .rest[1:] | operand |
+      if $left_nodes and .nodes then union_tail
+      else error("XPath union requires node-sets") end
+    else . end;
+  def union_expr: operand | union_tail;
+  def unary_expr:
+    if .[0] == "-" then .[1:] | unary_expr | .nodes = false
+    else union_expr end;
   def binary_tail:
-    if .[0] == "|" or (($nodes_only | not) and
-      (.[0] | IN("or", "and", "=", "!=", "<", ">", "<=", ">=", "+", "-", "*", "div", "mod")))
-    then .[1:] | operand | binary_tail else . end;
-  operand | binary_tail;
+    if .rest[0] | IN("or", "and", "=", "!=", "<", ">", "<=", ">=", "+", "-", "*", "div", "mod")
+    then .rest[1:] | unary_expr | .nodes = false | binary_tail else . end;
+  unary_expr | binary_tail;
 def is_xpath:
   is_nonempty_str and (test("[[:cntrl:]]") | not) and
-  (try (xpath_tokens | xpath_expr(true) | length == 0) catch false);
+  (try (xpath_tokens | xpath_expr | .nodes and (.rest | length == 0)) catch false);
 
 def is_jsonpath:
   # Scoop uses Newtonsoft.Json, whose quoted keys and strings use single quotes.
@@ -273,24 +293,30 @@ def is_jsonpath:
   "(?:\\.\\.?(?:\($property)|\\*)|(?:\\.\\.)?\($subscript))" as $step |
   "[@$]\($step)*" as $reference |
   "(?:\($reference)|\($quoted)|\($index)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)" as $value |
-  "/(?:[^/\\\\]|\\\\.)+/[imsx]*" as $regex |
+  "(?:[^/\\\\]|\\\\.)+" as $pattern |
+  "/\($pattern)/[imsx]*" as $regex |
   "(?:\($reference)|\($value) *(?:(?:===?|!==?|<>|<=?|>=?) *\($value)|=~ *\($regex)))" as $condition |
   "(?:\\.\\.)?\\[ *\\?\\( *\($condition)(?: *(?:&&|\\|\\|) *\($condition))* *\\) *\\]" as $filter |
   is_nonempty_str and (test("[\\x00-\\x1f\\x7f]") | not) and
   (try (
     test("\\A(?:\\$|\($property)|\\*|(?=\\[))(?:\($step)|\($filter))*\\z") and
-    # Skip literals so bracketed text inside them is not treated as an index.
-    all(scan("\($quoted)|\($regex)|\\[ *(\($numeric)) *\\]") | .[0] | strings;
-      all(scan($index) | tonumber; . >= -2147483648 and . <= 2147483647) and
-      ((split(":") | length == 3) and test(": *-?0+ *\\z") | not))
+    # Scan whole literals so their contents are never mistaken for selectors.
+    all(scan("\($quoted)|/(\($pattern))/[imsx]*|\\[ *(\($numeric)) *\\]");
+      if .[0] != null then .[0] | is_regex
+      elif .[1] != null then .[1] |
+        all(scan($index) | tonumber; . >= -2147483648 and . <= 2147483647) and
+        ((split(":") | length == 3) and test(": *-?0+ *\\z") | not)
+      else true end)
   ) catch false);
 
+def conflicting_selectors: has("xpath") and (has("jsonpath") or has("jp"));
 def check_checkver:
   if has("checkver") then
     .homepage as $homepage |
     .checkver |
     if type == "object" then
       unknown_fields(["url", "jsonpath", "regex", "re", "jp", "xpath", "reverse", "replace"]; "checkver"),
+      (if conflicting_selectors then "checkver cannot combine JSONPath and XPath" else empty end),
       (if (.url | is_https_url | not) then "checkver.url must be an https:// URL" else empty end),
       (. as $check |
         if any(["jsonpath", "jp", "regex", "re", "xpath"][]; . as $key | $check | has($key)) then
@@ -323,11 +349,14 @@ def check_checkver:
 
 def is_hash_regex_template:
   is_nonempty_str and
-  (gsub("\\$(?:sha256|sha512|sha1|md5|checksum|base64|baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]+|[1-9])(?![A-Za-z0-9_])"; "x") | is_regex);
+  (gsub("\\$(?:sha256|sha512|sha1|md5|checksum|base64)(?![A-Za-z0-9_])"; "([0-9a-f]+)") |
+   gsub("\\$(?:baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*|[1-9])(?![A-Za-z0-9_])"; "x") |
+   is_regex and has_capture);
 def check_update_hash($where):
   if type != "object" then "\($where) must be an object"
   else
     unknown_fields(["url", "mode", "regex", "find", "jsonpath", "jp", "xpath"]; $where),
+    (if conflicting_selectors then "\($where) cannot combine JSONPath and XPath" else empty end),
     (if has("url") and (.url | is_https_url | not) then "\($where).url must be an https:// URL" else empty end),
     ((keys_unsorted[] | select(. == "mode" or . == "regex" or . == "find" or . == "jsonpath" or . == "jp" or . == "xpath")) as $key |
       if $key == "regex" or $key == "find" then
@@ -373,6 +402,9 @@ def check_autoupdate:
     else
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
       check_update_fields("autoupdate"; $manifest),
+      (if has("extract_dir") and any($manifest.architecture | objects | .[] | objects; has("extract_dir")) then
+        "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
+       else empty end),
       (if ($manifest | has("url")) and any($manifest.architecture | objects | .[] | objects; .url != null) then
         "autoupdate cannot mix root and architecture download URLs"
        else empty end),

@@ -56,6 +56,9 @@ case $dir in
   *) scan=./$dir ;;
 esac
 scan=${scan%/}
+snapshot_dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$snapshot_dir"' 0
+trap 'exit 1' HUP INT TERM
 # Keep diagnostics on the original stdout and capture one marker per
 # successful batch containing a manifest.
 exec 3>&1
@@ -65,7 +68,8 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
   filter=$3
   display_filter=$4
   max_bytes=$5
-  shift 5
+  snap=$6
+  shift 6
   fail=0
   found=
   report() {
@@ -93,12 +97,14 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
           report "reserved Windows device name in manifest filename"
         elif ! [ -f "$path" ] || ! [ -r "$path" ]; then
           report "manifest must be a readable regular file"
-        elif ! bytes=$(wc -c < "$path"); then
+        elif ! head -c "$((max_bytes + 1))" < "$path" > "$snap"; then
+          report "could not snapshot manifest"
+        elif ! bytes=$(wc -c < "$snap"); then
           report "could not measure manifest size"
         elif [ "$bytes" -gt "$max_bytes" ]; then
           report "manifest exceeds maximum size of $max_bytes bytes"
         else
-          jq -ers --arg file "$f" -f "$filter" -- "$path" >&3 2>/dev/null
+          jq -ers --arg file "$f" -f "$filter" -- "$snap" >&3 2>/dev/null
           case $? in
             0) found=1; continue ;;
             1) ;;
@@ -119,7 +125,7 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
   done
   printf "%s" "$found"
   exit "$fail"
-' sh "$scan" "$dir" "$filter" "$display_filter" "$max_bytes" {} +) || exit 1
+' sh "$scan" "$dir" "$filter" "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" {} +) || exit 1
 exec 3>&-
 
 [ -z "$manifests" ] || exit 0
