@@ -181,14 +181,15 @@ def check_bin($val; $where):
   else
     "bin\($where) must be a non-empty string or array"
   end;
+def bin_targets:
+  download_urls | if type == "array" then .[0] else . end | strings;
 def check_download_contents($url; $bin; $extract_dir; $where):
   [$url | download_urls] as $urls |
   select(($urls | length) > 0 and all($urls[]; is_https_url)) |
   [$urls[] | download_filename] as $filenames |
   ([$filenames[] | select(extractable_filename)] | length) as $extractable |
   (if $extractable == 0 then
-    ($bin | if type == "array" then .[] else . end |
-      if type == "array" then .[0] else . end | strings) as $target |
+    ($bin | bin_targets) as $target |
     select($filenames | index($target | ascii_downcase) == null) |
     "bin target does not match a download destination filename\($where): \($target | display)"
   else empty end),
@@ -248,6 +249,8 @@ def is_regex:
 def regex_captures:
   # The empty alternative lets jq report the compiled capture slots without sample input.
   ("|" + .) as $pattern | "" | match($pattern).captures;
+def capture_count($groups; $names):
+  ([$groups[] | select(.name == null)] | length) + ($names | length);
 def has_capture: regex_captures | any(.name == null or (.name | ascii_downcase) == "version");
 # .NET numbers unnamed groups before assigning numbers to named groups.
 def has_checksum_capture: regex_captures | any(.name == null);
@@ -401,7 +404,7 @@ def check_replace_references($pattern; $replacement):
   (select($pattern | is_regex) |
     ($pattern | regex_captures) as $groups |
     ([$groups[] | .name | strings] | unique) as $names |
-    (([$groups[] | select(.name == null)] | length) + ($names | length)) as $numbered |
+    capture_count($groups; $names) as $numbered |
     $replacement | scan($substitution) |
     (.[1] // .[2]) | strings | . as $ref |
     select(if test("\\A[0-9]+\\z") then tonumber > $numbered
@@ -480,7 +483,7 @@ def check_update_hash($where):
       end)
   end;
 def update_samples:
-  ("1.7.0", "1.2.3-rc.1") as $version |
+  ("1.7.0", "1.2.3-rc.1", "2.0.0") as $version |
   ($version | split("-")) as $parts |
   ($parts[0] | split(".")) as $numbers |
   ($version | capture("(?<matchHead>[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)(?<matchTail>.*)")) +
@@ -496,23 +499,60 @@ def update_samples:
     buildVersion: ($numbers[3] // ""),
     preReleaseVersion: $parts[-1]
   };
+def update_capture_samples:
+  (if type == "object" then .re // .regex
+   elif type == "string" and . != "github" then .
+   else null end) |
+  if is_regex then
+    regex_captures as $groups |
+    ([$groups[] | .name | strings] | unique) as $names |
+    # Use a stand-in only for capture groups the effective regex defines.
+    reduce ($names[], (range(1; capture_count($groups; $names) + 1) | tostring)) as $name
+      ({}; .["match" + $name] = "1")
+  else {} end;
+def update_placeholder:
+  "\\$(?<key>(?:version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*))(?![A-Za-z0-9_])";
 def expand_update_template($sample):
-  gsub("\\$(?<key>version|[A-Za-z]+Version|match[A-Za-z0-9_]*)(?![A-Za-z0-9_])";
-    $sample[.key] // (if .key | startswith("match") then "1" else "$" + .key end));
-def check_update_downloads($url; $bin; $extract_dir; $where):
+  gsub(update_placeholder; $sample[.key] // ("$" + .key));
+def check_update_capture_references($captures; $where):
+  ([.. | strings | scan("\\$(match[A-Za-z0-9_]*)") | .[0]] | unique[]) as $key |
+  select($key != "matchHead" and $key != "matchTail" and ($captures | has($key) | not)) |
+  "unresolved autoupdate placeholder $\($key | .[:120]) under \($where)";
+def check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope):
+  [$bin | bin_targets | ascii_downcase] as $targets |
+  [$expanded[] | download_filename | select(extractable_filename | not)] as $direct |
+  ( # Even with an archive present, preserve bin targets supplied by a direct download.
+    ($current_url | download_urls | strings | download_filename | select(extractable_filename | not)) as $name |
+    select(($targets | index($name) != null) and ($direct | index($name) == null)) |
+    "bin target does not match a download destination filename\($scope): \($name | display)"
+  ),
+  ( # Expansion samples cannot prove that a variable filename will remain fixed.
+    range(0; $urls | length) as $i |
+    ($expanded[$i] | download_filename) as $name |
+    select($name | extractable_filename | not) |
+    select(($name | test("\\.(exe|cmd|ps1)\\z")) or ($targets | index($name) != null)) |
+    (if ($targets | length > 0 and index($name) == null) then
+      "direct download destination filename\($scope) must match a bin target: \($name | display)"
+    else empty end),
+    ($urls[$i] | download_filename | select(test(update_placeholder; "i")) |
+      "direct download destination filename\($scope) must be invariant: \(. | display)")
+  );
+def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $where):
   [$url | download_urls] as $urls |
   select(all($urls[]; is_https_url)) |
   " under \($where)" as $scope |
-  [update_samples as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
+  [($captures + update_samples) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
     check_url($expanded; $scope),
     ($expanded | check_cache_filename($sample.version; $scope)),
-    check_download_contents($expanded; $bin; $extract_dir; $scope)] | unique[];
-def check_update_fields($where; $target; $root; $root_update):
+    check_download_contents($expanded; $bin; $extract_dir; $scope),
+    check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope)] | unique[];
+def check_update_fields($where; $target; $root; $root_update; $captures):
   ($target.url) as $manifest_url |
+  ([.url, .extract_dir, .hash] | check_update_capture_references($captures; $where)),
   (if has("url") then
     check_url(.url; " under \($where)"),
-    check_update_downloads(.url; $target.bin // $root.bin;
-      $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $where),
+    check_update_downloads(.url; $manifest_url // $root.url; $target.bin // $root.bin;
+      $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $captures; $where),
     (.url | if type == "array" then .[] else . end |
       select(is_https_url and (test("\\$version(?![A-Za-z0-9_])") | not)) |
       "url under \($where) must contain the $version placeholder"),
@@ -524,7 +564,7 @@ def check_update_fields($where; $target; $root; $root_update):
   else empty end),
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
   (.extract_dir | download_urls | strings | . as $template |
-    [update_samples as $sample | $template | expand_update_template($sample)] | unique[] |
+    [($captures + update_samples) as $sample | $template | expand_update_template($sample)] | unique[] |
     select(. != $template and bad_rel_path("\\A[A-Za-z0-9._$-]+\\z")) |
     "unsafe path in extract_dir under \($where) after expansion: \(. | display)"),
   (if has("extract_dir") and ($target | has("extract_dir") | not) then
@@ -539,17 +579,18 @@ def check_update_fields($where; $target; $root; $root_update):
 def check_autoupdate:
   if has("autoupdate") then
     . as $manifest |
+    (.checkver | update_capture_samples) as $captures |
     .autoupdate | . as $update |
     if type != "object" then "autoupdate must be an object"
     else
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
-      check_update_fields("autoupdate"; $manifest; {}; {}),
+      check_update_fields("autoupdate"; $manifest; {}; {}; $captures),
       (select(has("url")) |
         $manifest.architecture | objects | to_entries[] | select(.key | valid_arch) |
         .key as $arch | .value | objects |
-        check_update_downloads($update.url; .bin // $manifest.bin;
+        check_update_downloads($update.url; .url // $manifest.url; .bin // $manifest.bin;
           $update.extract_dir // (($update.architecture | objects)[$arch] | objects | .extract_dir) // .extract_dir // $manifest.extract_dir;
-          "autoupdate.architecture.\($arch)")),
+          $captures; "autoupdate.architecture.\($arch)")),
       (if has("extract_dir") and any($manifest.architecture | objects | .[] | objects; has("extract_dir")) then
         "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
        else empty end),
@@ -596,7 +637,7 @@ def check_autoupdate:
                   $target.url != null or
                   ($manifest_arches[$arch] != null and $manifest.url != null) then empty
                else "missing url under \($where)" end),
-              check_update_fields($where; $target; $manifest; $update)
+              check_update_fields($where; $target; $manifest; $update; $captures)
             end)
         end
       else empty end)

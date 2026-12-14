@@ -339,7 +339,12 @@ LC_ALL=C awk '
         }
         next
       }
+      if (block_list && indent > tag_item_indent) {
+        report(NR, "multiline block-form runner tags are unsupported")
+        next
+      }
       if (indent >= tag_indent && s ~ /^-[[:space:]]/ && tag_value == "") {
+        tag_item_indent = indent
         item = trim(substr(s, 2))
         if (item ~ /^&[A-Za-z0-9_.-]+[[:space:]]/) {
           name = anchor_name(item)
