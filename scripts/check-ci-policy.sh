@@ -143,25 +143,65 @@ LC_ALL=C awk '
       report(line, "retry.when allows only runner_system_failure and scheduler_failure")
   }
   function check_retry_when(s, line,    items, count, i) {
-    if (s ~ /^\[.*\]$/) {
-      s = trim(substr(s, 2, length(s) - 2))
-      sub(/,[[:space:]]*$/, "", s)
-      if (s == "") return
-      count = split(s, items, ",")
-      for (i = 1; i <= count; i++) check_retry_reason(items[i], line)
-    } else check_retry_reason(s, line)
-  }
-  function check_retry_mapping(s, line,    when_key, value) {
-    when_key = "(^|,)[[:space:]]*(when|\"when\"|\047when\047)[[:space:]]*:[[:space:]]*"
-    s = trim(substr(s, 2, length(s) - 2))
-    if (match(s, when_key)) {
-      value = substr(s, RSTART + RLENGTH)
-      if (value ~ /^\[/) sub(/\].*$/, "]", value)
-      else sub(/,.*$/, "", value)
-      check_retry_when(trim(value), line)
-      if (substr(s, RSTART + RLENGTH + length(value)) ~ when_key)
-        report(line, "duplicate retry.when")
+    if (s !~ /^\[.*\]$/) {
+      report(line, "retry.when must be a list")
+      return
     }
+    s = trim(substr(s, 2, length(s) - 2))
+    if (s == "") return
+    count = split(s, items, ",")
+    if (trim(items[count]) == "" && count > 1) count--
+    for (i = 1; i <= count; i++) check_retry_reason(items[i], line)
+    retry_reasons += count
+  }
+  function check_retry_field(key, value, line) {
+    if (key == "exit_codes") {
+      report(line, "retry.exit_codes is forbidden")
+    } else if (key == "max") {
+      if (retry_max_seen++) report(line, "duplicate retry.max")
+      if (value !~ /^[012]$/) report(line, "retry.max must be 0, 1, or 2")
+      retry_disabled = (value == "0")
+    } else if (key == "when") {
+      if (retry_when_seen++) report(line, "duplicate retry.when")
+    } else report(line, "unsupported retry mapping key")
+  }
+  function finish_retry() {
+    if (!retry_disabled && !retry_reasons)
+      report(retry_line, "enabled retry requires a nonempty allowlisted retry.when list")
+    retry_line = retry_disabled = retry_max_seen = retry_when_seen = retry_reasons = retry_field_indent = 0
+  }
+  function check_retry_mapping(s, line,    key, value) {
+    if (s !~ /^\{.*\}$/) {
+      report(line, "unsupported retry mapping syntax")
+      finish_retry()
+      return
+    }
+    s = trim(substr(s, 2, length(s) - 2))
+    while (s != "") {
+      if (!match(s, /^("[A-Za-z_]+"|\047[A-Za-z_]+\047|[A-Za-z_]+)[[:space:]]*:/)) {
+        report(line, "unsupported retry mapping syntax")
+        break
+      }
+      key = unquote(trim(substr(s, 1, RLENGTH - 1)))
+      s = trim(substr(s, RLENGTH + 1))
+      if (match(s, /^\[[^\[\]]*\]/)) {
+        value = substr(s, 1, RLENGTH)
+        s = trim(substr(s, RLENGTH + 1))
+      } else {
+        value = s
+        sub(/,.*/, "", value)
+        s = trim(substr(s, length(value) + 1))
+      }
+      check_retry_field(key, trim(value), line)
+      if (key == "when") check_retry_when(trim(value), line)
+      if (s == "") break
+      if (s !~ /^,/) {
+        report(line, "unsupported retry mapping syntax")
+        break
+      }
+      s = trim(substr(s, 2))
+    }
+    finish_retry()
   }
   BEGIN {
     sq = sprintf("%c", 39)
@@ -201,6 +241,7 @@ LC_ALL=C awk '
     if (retry_when_line) {
       if (indent >= retry_when_indent && s ~ /^-[[:space:]]/) {
         check_retry_reason(substr(s, 2), NR)
+        retry_reasons++
         next
       }
       if (indent > retry_when_indent && s ~ /^\[/) {
@@ -214,7 +255,15 @@ LC_ALL=C awk '
       }
       retry_when_line = 0
     }
-    if (retry_line && indent <= retry_indent) retry_line = 0
+    if (retry_line && indent <= retry_indent) finish_retry()
+    if (retry_line && !retry_field_indent && s ~ /^\{/) {
+      if (flow_depth) {
+        retry_mapping = 1
+        retry_flow_line = retry_line
+        retry_value = s
+      } else check_retry_mapping(s, retry_line)
+      next
+    }
 
     if (tag_line) {
       if (flow) {
@@ -353,26 +402,38 @@ LC_ALL=C awk '
         (!in_variables && !variable_mapping &&
          value ~ /(^|[,{[:space:]])["\047]?(timeout|tags|retry)["\047]?[[:space:]]*:/)))
       report(NR, "CI policy fields must use block mappings")
+    if (retry_line) {
+      if (!retry_field_indent) retry_field_indent = indent
+      if (indent != retry_field_indent || field != s) {
+        report(NR, "unsupported retry mapping syntax")
+        next
+      }
+      check_retry_field(key, value, NR)
+      if (key == "when") {
+        if (value == "") {
+          retry_when_line = NR
+          retry_when_indent = indent
+        } else if (value ~ /^\[/ && flow_depth) {
+          retry_mapping = 0
+          retry_flow_line = NR
+          retry_value = value
+        } else check_retry_when(value, NR)
+      }
+      next
+    }
     if (key == "retry" && !in_variables) {
+      retry_line = NR
+      retry_indent = indent
       if (value ~ /^\{/) {
         if (flow_depth) {
           retry_mapping = 1
           retry_flow_line = NR
           retry_value = value
         } else check_retry_mapping(value, NR)
-      } else if (value == "") {
-        retry_line = NR
-        retry_indent = indent
+      } else if (value != "") {
+        retry_disabled = (value == "0")
+        finish_retry()
       }
-    } else if (key == "when" && retry_line && !in_variables) {
-      if (value == "") {
-        retry_when_line = NR
-        retry_when_indent = indent
-      } else if (value ~ /^\[/ && flow_depth) {
-        retry_mapping = 0
-        retry_flow_line = NR
-        retry_value = value
-      } else check_retry_when(value, NR)
     }
     if (key == "timeout" && !in_variables) {
       duration = unquote(value)
@@ -394,6 +455,7 @@ LC_ALL=C awk '
   }
   END {
     if (retry_flow_line) report(retry_flow_line, "incomplete retry mapping or retry.when list")
+    if (retry_line) finish_retry()
     if (tag_line) finish_list()
     finish_job()
     if (!default_suffix)

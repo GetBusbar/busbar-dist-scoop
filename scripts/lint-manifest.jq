@@ -7,7 +7,7 @@ def escape_display_controls:
     end);
 def display: if type == "string" then .[:120] | @json | escape_display_controls else type end;
 def display_path: @json | escape_display_controls | .[1:-1];
-def reserved_device: (split(".")[0] // "") | ascii_downcase | test("\\A(con|prn|aux|nul|com[1-9]|lpt[1-9])\\z");
+def reserved_device: (split(".")[0] // "") | ascii_downcase | test("\\A(con|prn|aux|nul|(?:com|lpt)[1-9\u00b9\u00b2\u00b3])\\z");
 def path_segments: gsub("\\\\"; "/") | split("/");
 def reserved_path: path_segments | any(reserved_device);
 def unknown_fields($allowed; $where):
@@ -46,7 +46,11 @@ def download_filename:
 def check_download_url($where):
   if is_https_url then
     download_filename |
-    if . == "" or reserved_device or test("[. ]\\z|[<>:\"\\\\|?*[:cntrl:]]") then
+    if reserved_device then
+      "invalid Windows download destination filename\($where): reserved Windows device name \(. | display)"
+    elif test("[^\\x00-\\x7f]") then
+      "non-ASCII download destination filename\($where): \(. | display)"
+    elif . == "" or test("[. ]\\z|[<>:\"\\\\|?*[:cntrl:]]") then
       "invalid Windows download destination filename\($where): \(. | display)"
     else empty end
   else "url\($where) must be an https:// URL: \(. | display)" end;
@@ -176,9 +180,10 @@ def has_oniguruma_syntax:
   "\\\\[KRXhHOg]" as $unsupported_escape |
   "\\[:\\^?[A-Za-z]+:\\]" as $posix_class |
   "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
-  # Consume escaped characters and character classes before checking quantifiers.
-  any(scan("\($escape)|\\[(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\($possessive)");
-    test("\\A(?:\($unsupported_escape)|\($possessive))\\z") or
+  "\\(\\?~" as $absent_group |
+  # Consume escaped characters and character classes before checking group and quantifier syntax.
+  any(scan("\($escape)|\\[\\^?\\]?(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\($possessive)|\($absent_group)");
+    test("\\A(?:\($unsupported_escape)|\($possessive)|\($absent_group))\\z") or
     (startswith("[") and any(scan("\($escape)|\($posix_class)");
       test("\\A(?:\($unsupported_escape)|\($posix_class))\\z"))));
 def is_regex:
@@ -215,6 +220,7 @@ def xpath_arity:
     floor: [1, 1], ceiling: [1, 1], round: [1, 1]
   }[.];
 def xpath_expr:
+  def nodes: {rest: ., nodes: true, text_node: false};
   def predicates:
     if .[0] == "[" then
       .[1:] | xpath_expr | .rest | xpath_take("]") | predicates
@@ -227,7 +233,7 @@ def xpath_expr:
     elif .[0] == "*" or (.[0] // "" | test("\\A(?:\(xpath_qname)|\(xpath_name):\\*)\\z")) then .[1:]
     else error("expected XPath node test") end;
   def step:
-    if .[0] == "." or .[0] == ".." then .[1:]
+    if .[0] == "." or .[0] == ".." then .[1:] | nodes
     else
       (if .[0] == "@" then .[1:]
        elif .[1] == "::" then
@@ -236,39 +242,46 @@ def xpath_expr:
                       "parent", "preceding", "preceding-sibling", "self")
          then .[2:] else error("unknown XPath axis") end
        else . end) |
-      node_test | predicates
+      (.[0] == "text" and .[1] == "(") as $text_node |
+      node_test | predicates | nodes | .text_node = $text_node
     end;
   def path_tail:
-    if .[0] == "/" or .[0] == "//" then .[1:] | step | path_tail else . end;
-  def args($count):
-    xpath_expr | .rest |
-    if .[0] == "," then .[1:] | args($count + 1)
-    else {count: $count, rest: .} end;
-  def nodes: {rest: ., nodes: true};
+    if .rest[0] == "/" or .rest[0] == "//" then
+      .text_node as $previous_text |
+      .rest[1:] | .[0] as $step | step |
+      if $step == "." then .text_node = $previous_text else . end | path_tail
+    else . end;
+  def args($types):
+    xpath_expr | ($types + [.nodes]) as $arg_types |
+    if .rest[0] == "," then .rest[1:] | args($arg_types)
+    else {types: $arg_types, rest: .rest} end;
   def scalar: {rest: ., nodes: false};
   def filter_tail:
-    if .nodes then .rest |= (predicates | path_tail) else . end;
+    if .nodes then .rest |= predicates | path_tail else . end;
   def operand:
     if .[0] == "/" then
       .[1:] | if .[0] | IN(null, ")", "]", ",", "|", "=", "!=", "<", ">", "<=", ">=", "+", "-")
-              then . else step | path_tail end | nodes
-    elif .[0] == "//" then .[1:] | step | path_tail | nodes
+              then nodes else step | path_tail end
+    elif .[0] == "//" then .[1:] | step | path_tail
     elif .[0] == "(" then .[1:] | xpath_expr | .rest |= xpath_take(")") | filter_tail
     elif (.[0] // "" | test("\\A(?:['\"$0-9]|\\.[0-9])")) then
       .[1:] | scalar
     elif .[1] == "(" and (.[0] | (xpath_node_type | not) and test("\\A\(xpath_qname)\\z")) then
       .[0] as $function |
       ($function | xpath_arity) as $arity |
-      .[2:] | (if .[0] == ")" then {count: 0, rest: .} else args(1) end) |
-      if $arity != null and .count >= $arity[0] and ($arity[1] == null or .count <= $arity[1]) then
+      .[2:] | (if .[0] == ")" then {types: [], rest: .} else args([]) end) |
+      (.types | length) as $count |
+      if $arity != null and $count >= $arity[0] and ($arity[1] == null or $count <= $arity[1]) and
+        (($function | IN("count", "sum", "local-name", "namespace-uri", "name") | not) or all(.types[]; .)) then
         {rest: (.rest | xpath_take(")")), nodes: ($function == "id")} | filter_tail
-      else error("invalid XPath function or argument count") end
-    else step | path_tail | nodes end;
+      else error("invalid XPath function or arguments") end
+    else step | path_tail end;
   def union_tail:
     if .rest[0] == "|" then
       .nodes as $left_nodes |
+      .text_node as $left_text |
       .rest[1:] | operand |
-      if $left_nodes and .nodes then union_tail
+      if $left_nodes and .nodes then .text_node = ($left_text or .text_node) | union_tail
       else error("XPath union requires node-sets") end
     else . end;
   def union_expr: operand | union_tail;
@@ -281,8 +294,12 @@ def xpath_expr:
   unary_expr | binary_tail;
 def is_xpath:
   is_nonempty_str and (test("[[:cntrl:]]") | not) and
-  (try (xpath_tokens | xpath_expr | .nodes and (.rest | length == 0)) catch false);
+  (try (xpath_tokens | xpath_expr | .nodes and (.text_node | not) and (.rest | length == 0)) catch false);
 
+def jsonpath_int64:
+  (if startswith("-") then "9223372036854775808" else "9223372036854775807" end) as $limit |
+  sub("^-?0*"; "") |
+  length < 19 or (length == 19 and . <= $limit);
 def is_jsonpath:
   # Scoop uses Newtonsoft.Json, whose quoted keys and strings use single quotes.
   "'(?:[^'\\\\]|\\\\[btnfr\\\\\"'/])*'" as $quoted |
@@ -292,10 +309,14 @@ def is_jsonpath:
   "\\[ *(?:\\*|\($quoted)(?: *, *\($quoted))*|\($numeric)) *\\]" as $subscript |
   "(?:\\.\\.?(?:\($property)|\\*)|(?:\\.\\.)?\($subscript))" as $step |
   "[@$]\($step)*" as $reference |
-  "(?:\($reference)|\($quoted)|\($index)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)" as $value |
+  "\($index)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?" as $number |
+  "(?:\($reference)|\($quoted)|true|false|null)" as $other_value |
+  "(?:\($other_value)|\($number))" as $value |
+  # Newtonsoft includes an adjacent boolean operator in the numeric token.
+  "(?:\($other_value)|\($number)(?= |[)\\]]))" as $right_value |
   "(?:[^/\\\\]|\\\\.)+" as $pattern |
   "/\($pattern)/[imsx]*" as $regex |
-  "(?:\($reference)|\($value) *(?:(?:===?|!==?|<>|<=?|>=?) *\($value)|=~ *\($regex)))" as $condition |
+  "(?:\($reference)|\($value) *(?:(?:===?|!==?|<>|<=?|>=?) *\($right_value)|=~ *\($regex)))" as $condition |
   "(?:\\.\\.)?\\[ *\\?\\( *\($condition)(?: *(?:&&|\\|\\|) *\($condition))* *\\) *\\]" as $filter |
   is_nonempty_str and (test("[\\x00-\\x1f\\x7f]") | not) and
   (try (
@@ -306,7 +327,10 @@ def is_jsonpath:
       elif .[1] != null then .[1] |
         all(scan($index) | tonumber; . >= -2147483648 and . <= 2147483647) and
         ((split(":") | length == 3) and test(": *-?0+ *\\z") | not)
-      else true end)
+      else true end) and
+    all(scan("\($quoted)|(\($filter))") | .[0] | select(. != null);
+      all(scan("\($quoted)|\($regex)|\($reference)|(\($number))") | .[0] | select(. != null);
+        test("[.eE]") or jsonpath_int64))
   ) catch false);
 
 def conflicting_selectors: has("xpath") and (has("jsonpath") or has("jp"));
@@ -357,6 +381,8 @@ def check_update_hash($where):
   else
     unknown_fields(["url", "mode", "regex", "find", "jsonpath", "jp", "xpath"]; $where),
     (if conflicting_selectors then "\($where) cannot combine JSONPath and XPath" else empty end),
+    (if (has("regex") or has("find")) and (has("jsonpath") or has("jp") or has("xpath")) then
+      "\($where) cannot combine regex or find with JSONPath or XPath" else empty end),
     (if has("url") and (.url | is_https_url | not) then "\($where).url must be an https:// URL" else empty end),
     ((keys_unsorted[] | select(. == "mode" or . == "regex" or . == "find" or . == "jsonpath" or . == "jp" or . == "xpath")) as $key |
       if $key == "regex" or $key == "find" then
