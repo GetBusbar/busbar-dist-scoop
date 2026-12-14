@@ -571,10 +571,16 @@ accept update-hash-sourceforge-nonproject-url release-full '
   .autoupdate.architecture["64bit"].url = "https://sourceforge.net/busbar/$version/busbar.zip" |
   del(.autoupdate.hash)
 '
-for mode in metalink fosshub github; do
+reject update-hash-metalink-mode release-full '.autoupdate.hash.mode = "metalink"' \
+  "autoupdate.hash.mode metalink can return SHA-1 or MD5, but SHA-256 is required"
+for mode in fosshub github; do
   accept "update-hash-mode-$mode" release-full ".autoupdate.hash = {mode: \"$mode\"}"
 done
 accept update-hash-baseurl release-full '.autoupdate.hash.url = "$baseurl/SHA256SUMS"'
+accept update-urls-literal-dollar release-full '
+  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$/busbar-x86_64-pc-windows-msvc.zip" |
+  .autoupdate.hash.url = "$baseurl/SHA256SUMS$"
+'
 accept update-hash-download-url release-full '
   .autoupdate.architecture["64bit"] |= (.hash = {url: "$url.sha256"}) |
   del(.autoupdate.hash)
@@ -893,6 +899,15 @@ policy_job retry-block-list "retry.when allows only runner_system_failure and sc
       - scheduler_failure
       - "script_failure"
 EOF_YAML
+policy_job retry-null-block-item "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  retry:
+    max: 2
+    when:
+      - scheduler_failure
+      -
+EOF_YAML
 policy_job retry-multiline-flow "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
   timeout: 3h
   tags: [busbar]
@@ -1086,6 +1101,12 @@ EOF_YAML
 policy_job block-tags "unprotected runner tag nix" <<'EOF_YAML'
   tags:
     - "nix"
+EOF_YAML
+policy_job null-block-tag "runner tags must be strings" <<'EOF_YAML'
+  timeout: 3h
+  tags:
+    - busbar
+    -
 EOF_YAML
 policy_job multiline-block-tag "multiline block-form runner tags are unsupported" <<'EOF_YAML'
   timeout: 3h
