@@ -9,6 +9,10 @@ case "$(uname -sm)" in
   'Linux x86_64')   asset=jq-linux-amd64; sum=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
   *) echo "No jq release pin for $(uname -sm)" >&2; exit 1 ;;
 esac
+case "$dir" in
+  /*) ;;
+  *) dir="./$dir" ;;
+esac
 cd "$dir"
 MAX_BYTES=20971520
 rm -f jq.download-ok
