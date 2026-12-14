@@ -244,6 +244,7 @@ reject checkver-url release-full '.checkver = .checkver.url' "checkver regex mus
 reject checkver-empty release-full '.checkver = " "' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-invalid-regex release-full '.checkver = "["' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-oniguruma-escape toplevel '.checkver = "v\\K([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-oniguruma-subexpression toplevel '.checkver = "(\\d+)\\g<1>"' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-possessive toplevel '.checkver = "v([0-9.]++)"' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-posix-class toplevel '.checkver = "v([[:alpha:]]+)"' "checkver string must be a non-empty regex or github shorthand"
 accept checkver-escaped-backslash toplevel '.checkver = "v\\\\K([0-9.]+)"'
@@ -263,9 +264,11 @@ accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath =
 accept xpath-tag release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//tag[1]"'
 accept xpath-union release-full '.checkver.xpath = "(//tag | /root/version)[1]"'
 accept xpath-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//child::ns:release[contains(@name, \"[]()\") and position() <= 2]/@version"'
+accept xpath-nested-functions release-full '.checkver.xpath = "//release[local-name() = concat(substring(@name, 1, 2), string(), \"x\")]/version"'
 for xpath in '//tag[1' '//tag]' 'string(//tag' 'string(//tag[1])' '1 + 2' '//tag)' '//tag[@name="release]' \
     '//tag[]' '//tag/' '//tag//' '//tag[1 and]' '//tag !=' '//tag |' \
-    '//child:::tag' '//bogus::tag' '//bad%name' '//ns:1tag'; do
+    '//child:::tag' '//bogus::tag' '//bad%name' '//ns:1tag' \
+    '//release[contains(@name)]/version' '//release[unknown_fn()]/version'; do
   reject invalid-xpath release-full "del(.checkver.jsonpath) | .checkver.xpath = $(jq -n --arg xpath "$xpath" '$xpath')" \
     "checkver.xpath must be a valid version extractor"
 done
@@ -273,6 +276,16 @@ reject xpath-control release-full '.checkver.xpath = "//tag[\u00011]"' "checkver
 accept jsonpath-recursive-filter release-full '.checkver.jp = "$..assets[?(@.size >= 1 && @.name == \u0027a]b\u0027)][\u0027version\u0027]"'
 accept jsonpath-regex-filter release-full '.checkver.jp = "$.assets[?(@.name =~ /\\.zip$/i)].version"'
 accept jsonpath-array release-full '.checkver.jp = "$[\u0027versions\u0027][*][0]"'
+accept jsonpath-brackets-in-literals release-full '.checkver.jp = "$.items[?(@.name =~ /x[2147483648]/)][\u0027x[::0]\u0027]"'
+for path in tag_name release.tag_name 'items[0].version' '[0].version' \
+    '$[-2147483648,2147483647]' '$[-2147483648:2147483647:-1]'; do
+  accept jsonpath-selector release-full ".checkver.jp = \"$path\""
+done
+for path in '$[2147483648]' '$[-2147483649]' '$[0,2147483648]' \
+    '$[-2147483649:5]' '$[0:2147483648]' '$[::2147483648]' '$[::0]' '$[0:5:0]' \
+    '$.items[?(@.versions[2147483648] == 1)]' 'release.'; do
+  reject jsonpath-invalid-selector release-full ".checkver.jp = \"$path\"" "checkver.jp must be a valid version extractor"
+done
 reject jsonpath-unclosed release-full '.checkver.jsonpath = "$.version["' "checkver.jsonpath must be a valid version extractor"
 reject jsonpath-trailing-dot release-full '.checkver.jp = "$.version."' "checkver.jp must be a valid version extractor"
 reject jsonpath-unclosed-quote release-full '.checkver.jp = "$[\u0027version]"' "checkver.jp must be a valid version extractor"
@@ -293,6 +306,8 @@ reject scalar-autoupdate release-full '.autoupdate = "invalid"' "autoupdate must
 reject invalid-autoupdate-arch release-full '.autoupdate.architecture = []' "autoupdate.architecture must be a non-empty object"
 reject empty-autoupdate-arch release-full '.autoupdate.architecture = {}' "autoupdate.architecture must be a non-empty object"
 reject invalid-autoupdate-key release-full '.autoupdate.architecture.x86_64 = .autoupdate.architecture["64bit"]' "unsupported autoupdate architecture:"
+reject unknown-manifest-architecture release-full '.autoupdate.architecture.arm64 = .autoupdate.architecture["64bit"]' "autoupdate.architecture.arm64 requires a corresponding manifest architecture"
+reject autoupdate-arch-without-manifest-url release-full 'del(.architecture["64bit"].url)' "url under autoupdate.architecture.64bit requires a corresponding manifest architecture url"
 reject invalid-autoupdate-entry release-full '.autoupdate.architecture["64bit"] |= .url' "autoupdate.architecture.64bit must be an object"
 reject missing-autoupdate-arch-url release-full '.autoupdate.architecture["64bit"] = {}' "missing url under autoupdate.architecture.64bit"
 reject unversioned-update release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/zip"' 'url under autoupdate.architecture.64bit must contain the $version placeholder'
@@ -311,6 +326,8 @@ reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha25
 reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
 accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"'
+reject root-update-extract-count release-full '.extract_dir = ["bin", "doc"] | .autoupdate.extract_dir = "bin-$version"' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate"
+reject arch-update-extract-count release-full '.architecture["64bit"].extract_dir = ["bin", "doc"] | .autoupdate.architecture["64bit"].extract_dir = ["bin-$version"]' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate.architecture.64bit"
 reject root-update-extract-wrong-scope release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate requires extract_dir at the corresponding manifest scope"
 reject arch-update-extract-wrong-scope release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"' "extract_dir under autoupdate.architecture.64bit requires extract_dir at the corresponding manifest scope"
 reject invalid-update-url release-full '.autoupdate.architecture["64bit"].url |= sub("https"; "http")' "url under autoupdate.architecture.64bit must be an https:// URL"
@@ -339,6 +356,10 @@ reject trailing-dot-arch-update-extract release-full '.architecture["64bit"].ext
 reject empty-dns-label toplevel '.url = "https://getbusbar..com/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP#release"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-rename toplevel '.url = ["https://getbusbar.com/a.zip#/same.zip", "https://getbusbar.com/b.zip#/SAME.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
+reject duplicate-download-rename-query toplevel '.url = ["https://getbusbar.com/a.zip#/bundle.zip?source=cdn", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
+reject duplicate-download-query-rename toplevel '.url = ["https://getbusbar.com/a.zip?q=1#/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
+reject duplicate-download-query-fragment toplevel '.url = ["https://getbusbar.com/a.zip?q=1#frag", "https://getbusbar.com/a.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
+reject duplicate-download-query-leaf toplevel '.url = ["https://getbusbar.com/a.zip?path=/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 accept distinct-download-renames toplevel '.url = ["https://getbusbar.com/a/bundle.zip#/a.zip", "https://getbusbar.com/b/bundle.zip#/b.zip"] | .hash = [.hash, .hash]'
 
 fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + tostring + ("x" * 1000))]'
@@ -443,15 +464,22 @@ audit-example:
         tags: "nix"
     - if: '$CI_COMMIT_TAG'
       variables: {timeout: "30s", tags: "nix", example: "back\\slash"}
-  script: echo ok
+  script:
+    - 'echo "BUSBAR_POOL_SUFFIX: configured"'
+    - ["echo BUSBAR_POOL_SUFFIX: configured"]
 EOF_YAML
 if ! out=$(sh "$policy" "$work/variable-keywords.yml" 2>&1); then
-  echo "FAIL: job and rule variables named timeout and tags must be accepted: $out"
+  echo "FAIL: job and rule variable keywords and quoted script text must be accepted: $out"
   fail=1
 fi
 policy_job flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
   timeout: 3h
   variables: {BUSBAR_POOL_SUFFIX: ""}
+EOF_YAML
+policy_job multiline-flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+  timeout: 3h
+  variables: {example: "BUSBAR_POOL_SUFFIX: configured",
+              "BUSBAR_POOL_SUFFIX": ""}
 EOF_YAML
 policy_job escaped-job-flow-suffix "escaped YAML keys are unsupported" <<'EOF_YAML'
   timeout: 3h

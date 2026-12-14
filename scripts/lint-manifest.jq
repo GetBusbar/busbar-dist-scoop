@@ -42,10 +42,7 @@ def bad_template_rel_path: bad_rel_path("\\A[A-Za-z0-9._$-]+\\z");
 def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
 def download_filename:
-  split("#") |
-  if (.[1] // "" | startswith("/")) then .[1]
-  else .[0] | split("?")[0] | sub("\\Ahttps://[^/]*"; "") end |
-  split("/") | last | ascii_downcase;
+  split("/") | last | split("?")[0] | split("#")[0] | ascii_downcase;
 def check_url($val; $where):
   if ($val | type) == "string" then
     if ($val | is_https_url) then empty
@@ -170,7 +167,7 @@ def check_license:
   end;
 def has_oniguruma_syntax:
   "\\\\[\\s\\S]" as $escape |
-  "\\\\[KRXhHO]" as $unsupported_escape |
+  "\\\\[KRXhHOg]" as $unsupported_escape |
   "\\[:\\^?[A-Za-z]+:\\]" as $posix_class |
   "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
   # Consume escaped characters and character classes before checking quantifiers.
@@ -200,6 +197,17 @@ def xpath_take($token):
   if .[0] == $token then .[1:] else error("expected XPath token") end;
 def xpath_node_type:
   . == "node" or . == "text" or . == "comment" or . == "processing-instruction";
+def xpath_arity:
+  {
+    last: [0, 0], position: [0, 0], count: [1, 1], id: [1, 1],
+    "local-name": [0, 1], "namespace-uri": [0, 1], name: [0, 1],
+    string: [0, 1], concat: [2, null], "starts-with": [2, 2],
+    contains: [2, 2], "substring-before": [2, 2], "substring-after": [2, 2],
+    substring: [2, 3], "string-length": [0, 1], "normalize-space": [0, 1],
+    translate: [3, 3], boolean: [1, 1], not: [1, 1], "true": [0, 0],
+    "false": [0, 0], lang: [1, 1], number: [0, 1], sum: [1, 1],
+    floor: [1, 1], ceiling: [1, 1], round: [1, 1]
+  }[.];
 def xpath_expr($nodes_only):
   def predicates:
     if .[0] == "[" then
@@ -226,8 +234,10 @@ def xpath_expr($nodes_only):
     end;
   def path_tail:
     if .[0] == "/" or .[0] == "//" then .[1:] | step | path_tail else . end;
-  def args:
-    xpath_expr(false) | if .[0] == "," then .[1:] | args else . end;
+  def args($count):
+    xpath_expr(false) |
+    if .[0] == "," then .[1:] | args($count + 1)
+    else {count: $count, rest: .} end;
   def operand:
     if .[0] == "-" and ($nodes_only | not) then .[1:] | operand
     elif .[0] == "/" then
@@ -238,7 +248,11 @@ def xpath_expr($nodes_only):
     elif ($nodes_only | not) and (.[0] // "" | test("\\A(?:['\"$0-9]|\\.[0-9])")) then
       .[1:] | predicates | path_tail
     elif ($nodes_only | not) and .[1] == "(" and (.[0] | (xpath_node_type | not) and test("\\A\(xpath_qname)\\z")) then
-      .[2:] | (if .[0] == ")" then . else args end) | xpath_take(")") | predicates | path_tail
+      (.[0] | xpath_arity) as $arity |
+      .[2:] | (if .[0] == ")" then {count: 0, rest: .} else args(1) end) |
+      if $arity != null and .count >= $arity[0] and ($arity[1] == null or .count <= $arity[1]) then
+        .rest | xpath_take(")") | predicates | path_tail
+      else error("invalid XPath function or argument count") end
     else step | path_tail end;
   def binary_tail:
     if .[0] == "|" or (($nodes_only | not) and
@@ -254,7 +268,8 @@ def is_jsonpath:
   "'(?:[^'\\\\]|\\\\[btnfr\\\\\"'/])*'" as $quoted |
   "[\\p{L}\\p{M}\\p{N}_$-]+" as $property |
   "-?[0-9]+" as $index |
-  "\\[ *(?:\\*|\($quoted)(?: *, *\($quoted))*|\($index)(?: *, *\($index))*|\($index)? *: *\($index)?(?: *: *\($index)?)?) *\\]" as $subscript |
+  "(?:\($index)(?: *, *\($index))*|\($index)? *: *\($index)?(?: *: *\($index)?)?)" as $numeric |
+  "\\[ *(?:\\*|\($quoted)(?: *, *\($quoted))*|\($numeric)) *\\]" as $subscript |
   "(?:\\.\\.?(?:\($property)|\\*)|(?:\\.\\.)?\($subscript))" as $step |
   "[@$]\($step)*" as $reference |
   "(?:\($reference)|\($quoted)|\($index)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)" as $value |
@@ -262,7 +277,13 @@ def is_jsonpath:
   "(?:\($reference)|\($value) *(?:(?:===?|!==?|<>|<=?|>=?) *\($value)|=~ *\($regex)))" as $condition |
   "(?:\\.\\.)?\\[ *\\?\\( *\($condition)(?: *(?:&&|\\|\\|) *\($condition))* *\\) *\\]" as $filter |
   is_nonempty_str and (test("[\\x00-\\x1f\\x7f]") | not) and
-  (try test("\\A\\$(?:\($step)|\($filter))*\\z") catch false);
+  (try (
+    test("\\A(?:\\$|\($property)|\\*|(?=\\[))(?:\($step)|\($filter))*\\z") and
+    # Skip literals so bracketed text inside them is not treated as an index.
+    all(scan("\($quoted)|\($regex)|\\[ *(\($numeric)) *\\]") | .[0] | strings;
+      all(scan($index) | tonumber; . >= -2147483648 and . <= 2147483647) and
+      ((split(":") | length == 3) and test(": *-?0+ *\\z") | not))
+  ) catch false);
 
 def check_checkver:
   if has("checkver") then
@@ -337,6 +358,11 @@ def check_update_fields($where; $target):
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
   (if has("extract_dir") and ($target | has("extract_dir") | not) then
     "extract_dir under \($where) requires extract_dir at the corresponding manifest scope"
+  elif has("extract_dir") and
+      ($target.extract_dir | type == "string" or type == "array") and
+      (.extract_dir | type == "string" or type == "array") and
+      (.extract_dir | download_count) != ($target.extract_dir | download_count) then
+    "autoupdate extract_dir count does not match manifest extract_dir count under \($where)"
   else empty end),
   (if has("hash") then .hash | check_update_hash("\($where).hash") else empty end);
 def check_autoupdate:
@@ -367,7 +393,10 @@ def check_autoupdate:
         if type != "object" or length == 0 then "autoupdate.architecture must be a non-empty object"
         else
           to_entries[] | .key as $arch | ("autoupdate.architecture." + ($arch[:120] | gsub("[^A-Za-z0-9_-]"; "?"))) as $where |
+          (($manifest.architecture | objects) // {}) as $manifest_arches |
+          (($manifest_arches[$arch] | objects) // {}) as $target |
           (if ($arch | valid_arch | not) then "unsupported autoupdate architecture: \($arch | display)" else empty end),
+          (if ($manifest_arches | has($arch) | not) then "\($where) requires a corresponding manifest architecture" else empty end),
           (.value |
             if type != "object" then "\($where) must be an object"
             else
@@ -375,11 +404,14 @@ def check_autoupdate:
               (if ($manifest | has("url")) and has("url") then
                 "url under \($where) is ignored when the manifest has a root url"
                else empty end),
+              (if has("url") and $target.url == null then
+                "url under \($where) requires a corresponding manifest architecture url"
+               else empty end),
               (if has("url") or
-                  (try (($manifest.architecture[$arch].url != null) or
-                        ($manifest.architecture[$arch] != null and $manifest.url != null)) catch false) then empty
+                  $target.url != null or
+                  ($manifest_arches[$arch] != null and $manifest.url != null) then empty
                else "missing url under \($where)" end),
-              check_update_fields($where; ($manifest.architecture | objects | .[$arch] | objects) // {})
+              check_update_fields($where; $target)
             end)
         end
       else empty end)
