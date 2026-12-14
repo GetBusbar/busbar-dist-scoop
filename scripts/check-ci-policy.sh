@@ -16,10 +16,13 @@ LC_ALL=C awk '
       return substr(s, 2, length(s) - 2)
     return s
   }
-  function uncomment(s,    i, c, q) {
+  function quote_escape(q, c, after) {
+    return (q == dq && c == "\\") || (q == sq && c == sq && after == sq)
+  }
+  function uncomment(s, q,    i, c) {
     for (i = 1; i <= length(s); i++) {
       c = substr(s, i, 1)
-      if (q == dq && c == "\\") i++
+      if (quote_escape(q, c, substr(s, i + 1, 1))) i++
       else if (q && c == q) q = ""
       else if (!q && (c == sq || c == dq)) q = c
       else if (!q && c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/))
@@ -96,8 +99,7 @@ LC_ALL=C awk '
       after = substr(s, i + 1, 1)
       before = substr(s, i - 1, 1)
       if (anchor_quote) {
-        if ((anchor_quote == dq && c == "\\") ||
-            (anchor_quote == sq && c == sq && after == sq)) i++
+        if (quote_escape(anchor_quote, c, after)) i++
         else if (c == anchor_quote) {
           anchor_quote = ""
           closed_quote = i
@@ -107,7 +109,7 @@ LC_ALL=C awk '
       else if (c ~ /[[:space:]]/) continue
       else if (boundary && (c == sq || c == dq)) {
         anchor_quote = c
-        anchor_quote_indent = indent
+        anchor_quote_line = NR
       }
       else if (boundary && c == "!" &&
                match(substr(s, i), /^(!<[^>]+>|![^[:space:],{}\[\]]*)/)) {
@@ -132,6 +134,19 @@ LC_ALL=C awk '
     }
     anchor_boundary = boundary
     return count
+  }
+  function continue_block_quote(s,    i, c, tail) {
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (quote_escape(anchor_quote, c, substr(s, i + 1, 1))) i++
+      else if (c == anchor_quote) {
+        anchor_quote = ""
+        tail = substr(s, i + 1)
+        if (tail !~ /^([[:space:]]+#.*|[[:space:]]*)$/)
+          report(NR, "unexpected content after multiline quoted YAML scalar")
+        return
+      }
+    }
   }
   function check_anchors(line) {
     if (anchors > tracked_anchor)
@@ -282,13 +297,18 @@ LC_ALL=C awk '
     check_anchors(NR - 1)
     indent = match($0, /[^ ]/) - 1
     if (indent < 0) next
-    s = uncomment($0)
+    if (anchor_quote && !anchor_flow && !flow_depth) {
+      if (tag_line && block_list)
+        report(NR, "multiline block-form runner tags are unsupported")
+      continue_block_quote($0)
+      next
+    }
+    s = uncomment($0, anchor_quote)
     if (s == "") next
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
     continuing_flow = flow_depth
     inside_flow = anchor_flow || flow_depth
-    if (!anchor_flow && indent <= anchor_quote_indent) anchor_quote = ""
     anchors = count_anchors($0)
     approved_suffix = rules && rule == 2 && indent > rule_indent &&
                       s ~ /^variables:[[:space:]]+\{[[:space:]]*BUSBAR_POOL_SUFFIX:[[:space:]]*"-protected"[[:space:]]*\}$/
@@ -545,6 +565,7 @@ LC_ALL=C awk '
     }
   }
   END {
+    if (anchor_quote) report(anchor_quote_line, "unterminated multiline quoted YAML scalar")
     check_anchors(NR)
     if (retry_flow_line) report(retry_flow_line, "incomplete retry mapping or retry.when list")
     if (retry_line) finish_retry()
