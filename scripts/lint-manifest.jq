@@ -323,6 +323,7 @@ def check_license:
   else
     "license must be a non-empty string or object"
   end;
+def regex_comment: "\\(\\?#[^)]*\\)";
 def has_oniguruma_syntax:
   "(?:L[ultmo]?|M[nce]?|N[dlo]?|P[cdseifo]?|S[mcko]?|Z[slp]?|C[cfson]?)" as $category |
   "(?:c[A-Za-z]|[pP]\\{\($category)\\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})" as $shared_payload |
@@ -334,8 +335,8 @@ def has_oniguruma_syntax:
   "\\[:\\^?[A-Za-z]+:\\]" as $posix_class |
   "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
   "\\(\\?~" as $absent_group |
-  # Consume escaped characters and character classes before checking group and quantifier syntax.
-  any(scan("\($escape)|\\[\\^?\\]?(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\($possessive)|\($absent_group)");
+  # Consume escapes, classes, and comments before checking group and quantifier syntax.
+  any(scan("\($escape)|\\[\\^?\\]?(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\(regex_comment)|\($possessive)|\($absent_group)");
     (test($word_escape) and (test("\\A\($allowed_escape)\\z") | not)) or
     test("\\A(?:\($possessive)|\($absent_group))\\z") or
     (startswith("[") and any(scan("\($escape)|\($posix_class)");
@@ -418,9 +419,12 @@ def xpath_expr:
   def filter_tail:
     if .nodes then .rest |= predicates | path_tail else . end;
   def operand:
+    def document_dot:
+      .[0] as $first | step |
+      if $first == "." then .unsupported_node = true else . end | path_tail;
     if .[0] == "/" then
       .[1:] | if .[0] | IN(null, ")", "]", ",", "|", "=", "!=", "<", ">", "<=", ">=", "+", "-")
-              then nodes | .unsupported_node = true else step | path_tail end
+              then nodes | .unsupported_node = true else document_dot end
     elif .[0] == "//" then .[1:] | step | path_tail
     elif .[0] == "(" then .[1:] | xpath_expr | .rest |= xpath_take(")") | filter_tail
     elif (.[0] // "" | test("\\A(?:['\"0-9]|\\.[0-9])")) then
@@ -434,7 +438,7 @@ def xpath_expr:
         (($function | IN("count", "sum", "local-name", "namespace-uri", "name") | not) or all(.types[]; .)) then
         {rest: (.rest | xpath_take(")")), nodes: ($function == "id")} | filter_tail
       else error("invalid XPath function or arguments") end
-    else step | path_tail end;
+    else document_dot end;
   def union_tail:
     if .rest[0] == "|" then
       .nodes as $left_nodes |
@@ -460,9 +464,9 @@ def jsonpath_int64:
   sub("^-?0*"; "") |
   length < 19 or (length == 19 and . <= $limit);
 def has_numbered_backreference:
-  # Consume escaped characters and bracket expressions as whole tokens.
+  # Consume escapes, bracket expressions, and comments as whole tokens.
   "\\\\(?:[1-9][0-9]*|[kg](?:<[0-9]+>|\\{[0-9]+\\}|'[0-9]+'))" as $numbered |
-  any(scan("\\[\\^?\\]?(?:\\\\.|[^\\\\\\]])*\\]|\($numbered)|\\\\.");
+  any(scan("\\[\\^?\\]?(?:\\\\.|[^\\\\\\]])*\\]|\(regex_comment)|\($numbered)|\\\\.");
     test("\\A\($numbered)\\z"));
 def is_jsonpath_regex($flags):
   # Newtonsoft x is ExplicitCapture. Oniguruma m enables dot-all and s
@@ -639,10 +643,10 @@ def update_capture_samples:
   if is_regex then
     regex_captures as $groups |
     ([$groups[] | select(.name == null)] | length) as $unnamed |
-    # Use a stand-in only for capture groups the effective regex defines.
-    reduce (($groups[] | .name | strings | capture_title_case),
-            (range(1; $unnamed + 1) | tostring)) as $name
-      ({}; .["match" + $name] = "1")
+    # Distinct numeric stand-ins also work in URL port positions.
+    [($groups[] | .name | strings | capture_title_case),
+     (range(1; $unnamed + 1) | tostring)] | unique | to_entries |
+    map({key: ("match" + .value), value: ((101 + .key) | tostring)}) | from_entries
   else {} end;
 def expand_update_template($sample):
   reduce ($sample | keys_unsorted | sort_by(-length)[]) as $key

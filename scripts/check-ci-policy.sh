@@ -309,6 +309,13 @@ LC_ALL=C awk '
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
     continuing_flow = flow_depth
+    if (!continuing_flow) {
+      if (indent <= parallel_indent) parallel_indent = 0
+      if (!parallel_indent || indent < matrix_indent ||
+          (indent == matrix_indent && s !~ /^-([[:space:]]|$)/))
+        matrix_indent = 0
+    }
+    in_matrix = matrix_indent > 0
     inside_flow = anchor_flow || flow_depth
     anchors = count_anchors($0)
     approved_suffix = rules && rule == 2 && indent > rule_indent &&
@@ -505,11 +512,15 @@ LC_ALL=C awk '
       name = anchor_name(value)
       value = trim(substr(value, length(name) + 2))
     } else name = ""
+    if (job_property && key == "parallel" && value == "")
+      parallel_indent = indent
+    if (parallel_indent && !in_matrix && s == field && key == "matrix" && value == "")
+      matrix_indent = indent
     variable_mapping = key == "variables" && (value == "" || value ~ /^\{/)
     if (variable_mapping && !in_variables)
       variables_indent = indent + length(s) - length(field)
     if (!inside_flow) {
-      flow_policy_mapping = (value ~ /^\{/ && !in_variables && !variable_mapping)
+      flow_policy_mapping = (value ~ /^\{/ && !in_variables && !variable_mapping && !in_matrix)
       if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
           (flow_policy_mapping && flow_policy_key)))
         report(NR, "CI policy fields must use block mappings")
@@ -533,7 +544,7 @@ LC_ALL=C awk '
       }
       next
     }
-    if (indent && key == "retry" && !in_variables) {
+    if (indent && key == "retry" && !in_variables && !in_matrix) {
       retry_line = NR
       retry_indent = indent
       if (value ~ /^\{/) {
@@ -547,14 +558,14 @@ LC_ALL=C awk '
         finish_retry()
       }
     }
-    if (indent && key == "timeout" && !in_variables) {
+    if (indent && key == "timeout" && !in_variables && !in_matrix) {
       duration = unquote(value)
       if (duration !~ /^([3-9]|[1-9][0-9]+)[[:space:]]*(h|hours?)$/)
         report(NR, "timeout must be written in hours and be at least 3h")
       else if (job_property)
         job_timeout = 1
     }
-    is_tags = indent && key == "tags" && !in_variables
+    is_tags = indent && key == "tags" && !in_variables && !in_matrix
     if (is_tags && job_property) job_tags = 1
     if (is_tags || name != "") {
       if (name != "") track_anchor(name)

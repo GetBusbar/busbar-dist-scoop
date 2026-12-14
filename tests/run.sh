@@ -389,6 +389,7 @@ accept checkver-www-github toplevel '.checkver = "github" | .homepage = "https:/
 reject checkver-non-github toplevel '.checkver = "github"' "checkver github shorthand requires a GitHub repository homepage"
 accept checkver-regex toplevel '.checkver = "version ([0-9.]+)"'
 accept checkver-named-capture toplevel '.checkver = "(?<version>[0-9.]+)"'
+accept checkver-regex-comment toplevel '.checkver = "v([0-9.]+)(?# a++)"'
 reject checkver-string-case-collision toplevel '.checkver = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
 reject checkver-object-case-collision release-full 'del(.checkver.jsonpath) | .checkver.regex = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
 reject checkver-unicode-case-collision toplevel '.checkver = "([0-9.]+)-(?<b\u00fcild>[0-9]+)-(?<b\u00dcild>[0-9]+)"' "checkver capture names collide case-insensitively"
@@ -446,6 +447,12 @@ accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/r
 accept xpath-absolute-version release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version"'
 accept xpath-root-in-predicate release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version[/]"'
 reject xpath-document-root release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/"' "checkver.xpath must be a valid version extractor"
+for xpath in "." "./." "(. )" "/./."; do
+  reject xpath-document-self release-full "del(.checkver.jsonpath) | .checkver.xpath = \"$xpath\"" "checkver.xpath must be a valid version extractor"
+done
+accept xpath-element-self release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/."'
+accept xpath-intermediate-self release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/./version"'
+accept xpath-predicate-self release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//version[. != \u00270\u0027]"'
 accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@stable=\"true\"]/version"'
 accept xpath-tag release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//tag[1]"'
 accept xpath-union release-full 'del(.checkver.jsonpath) | .checkver.xpath = "(//a | //b)[1]"'
@@ -517,6 +524,14 @@ reject jsonpath-unclosed-quote release-full '.checkver.jp = "$[\u0027version]"' 
 accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
 reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
 accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]'
+capture_downloads='
+  .checkver = "v([0-9.]+)-(?<asset>[a-z]+)-(?<docs>[a-z]+)" |
+  .url = [.url, "https://getbusbar.com/docs.zip"] | .hash = [.hash, .hash] |
+  .autoupdate.url = ["https://getbusbar.com/$version/$matchAsset.zip", "https://getbusbar.com/$version/$matchDocs.zip"]
+'
+accept distinct-autoupdate-captures toplevel "$capture_downloads"
+reject duplicate-autoupdate-capture toplevel "$capture_downloads | .autoupdate.url[1] = .autoupdate.url[0]" \
+  "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-duplicate-filename toplevel '
   .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
   .autoupdate.url = ["https://getbusbar.com/a/$version.zip", "https://getbusbar.com/b/$version/$dotVersion.zip"]
@@ -528,7 +543,7 @@ reject expanded-autoupdate-version-suffix-collision toplevel '
 reject expanded-autoupdate-longest-match-key toplevel '
   .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
   .checkver = "v([0-9.]+)-(?<build>[0-9]+)-(?<build_tag>[0-9]+)" |
-  .autoupdate.url = ["https://getbusbar.com/a/$versionwin/asset-$matchBuild_Tagwin.zip", "https://getbusbar.com/b/$versionwin/asset-1win.zip"]
+  .autoupdate.url = ["https://getbusbar.com/a/$versionwin/asset-$matchBuild_Tagwin.zip", "https://getbusbar.com/b/$versionwin/asset-103win.zip"]
 ' "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-patch-filename-collision toplevel '
   .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
@@ -1099,6 +1114,31 @@ if ! out=$(sh "$policy" "$work/variable-keywords.yml" 2>&1); then
   echo "FAIL: job and rule variable keywords and quoted script text must be accepted: $out"
   fail=1
 fi
+cat "$ci/allowed-tags.yml" > "$work/matrix-keywords.yml" || exit 1
+cat >> "$work/matrix-keywords.yml" <<'EOF_YAML'
+
+matrix-example:
+  timeout: 3h
+  parallel:
+    matrix:
+      - timeout: ["30s", "60s"]
+        tags: ["a", "b"]
+        retry: ["1", "2"]
+  tags: [busbar]
+  retry: 0
+  script: echo ok
+EOF_YAML
+if ! out=$(sh "$policy" "$work/matrix-keywords.yml" 2>&1); then
+  echo "FAIL: CI policy must accept matrix variables named timeout, tags, and retry: $out"
+  fail=1
+fi
+policy_job matrix-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  parallel:
+    matrix:
+      - BUSBAR_POOL_SUFFIX: [""]
+EOF_YAML
 policy_job flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
   timeout: 3h
   variables: {BUSBAR_POOL_SUFFIX: ""}
@@ -1467,7 +1507,8 @@ ln -s "$work/mock-bin/sha256sum" "$work/shasum-bin/shasum" || exit 1
 if out=$(PATH="$work/shasum-bin" DOWNLOAD_CASE=bad-checksum \
     /bin/sh "$root/scripts/fetch-jq.sh" "$work/shasum-download" 2>&1) ||
   [ ! -f "$work/shasum-download/checksum-called" ] || [ -e "$work/shasum-download/jq.download" ] ||
-  [ -e "$work/shasum-download/jq.download-ok" ] || [ -e "$work/shasum-download/jq" ]; then
+  [ -e "$work/shasum-download/jq.download-ok" ] || [ -e "$work/shasum-download/jq" ] ||
+  ! no_jq_staging "$work/shasum-download"; then
   echo "FAIL: jq bootstrap must discard a download when shasum fails: $out"
   fail=1
 fi
@@ -1487,6 +1528,7 @@ if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
     sh "$root/scripts/fetch-jq.sh" "$work/dir-dest" 2>&1) ||
   [ ! -d "$work/dir-dest/jq" ] || [ -e "$work/dir-dest/jq/jq.download" ] ||
   [ -e "$work/dir-dest/jq.download" ] || [ -e "$work/dir-dest/jq.download-ok" ] ||
+  ! no_jq_staging "$work/dir-dest" ||
   ! printf '%s\n' "$out" | grep -Fxq "jq install destination is a directory"; then
   echo "FAIL: jq bootstrap must refuse a directory at its destination: $out"
   fail=1
@@ -1532,6 +1574,61 @@ valid_path=$(display_path "$valid/busbar.json") || exit 1
 expect_lint_output 0 "ok: $valid_path" sh "$lint" --require-manifests "$valid"
 expect_lint_output 0 "ok: $valid_path" env REQUIRE_MANIFESTS=1 sh "$lint" "$valid"
 
+mkdir -p "$work/release:qa/tools" "$work/signal-bin" "$work/snapshots" || exit 1
+cat > "$work/release:qa/tools/jq" <<'EOF_RELATIVE_JQ'
+#!/bin/sh
+if [ "$1" = -ers ]; then
+  : > "$JQ_USED" || exit 1
+fi
+exec "$REAL_JQ" "$@"
+EOF_RELATIVE_JQ
+chmod +x "$work/release:qa/tools/jq" || exit 1
+real_jq=$(command -v jq) || exit 1
+if ! out=$(cd "$work/release:qa" &&
+    PATH="tools:$PATH" JQ_USED="$work/relative-jq-used" REAL_JQ="$real_jq" \
+      /bin/sh "$lint" "$valid" 2>&1) ||
+  [ ! -f "$work/relative-jq-used" ] ||
+  ! printf '%s\n' "$out" | grep -Fxq "ok: $valid_path"; then
+  echo "FAIL: lint must use the relative jq from a caller directory containing a colon: $out"
+  fail=1
+fi
+
+# Stall a validation tool until TERM reaches it through the linter.
+cat > "$work/signal-bin/wc" <<'EOF_SIGNAL_WC'
+#!/usr/bin/env perl
+use strict;
+use warnings;
+$SIG{TERM} = sub {
+  open(my $done, ">", "$ENV{SIGNAL_TEST}/terminated") or die $!;
+  close $done or die $!;
+  exit 1;
+};
+alarm 10;
+open(my $ready, ">", "$ENV{SIGNAL_TEST}/ready") or die $!;
+close $ready or die $!;
+sleep 10;
+exit 1;
+EOF_SIGNAL_WC
+chmod +x "$work/signal-bin/wc" || exit 1
+if ! PATH="$work/signal-bin:$PATH" TMPDIR="$work/snapshots" SIGNAL_TEST="$work" \
+    perl -e '
+      my $pid = fork();
+      defined $pid or die "fork: $!";
+      if (!$pid) { exec @ARGV or die "exec: $!"; }
+      $SIG{ALRM} = sub { die "linter did not cancel validation promptly\n"; };
+      alarm 5;
+      select undef, undef, undef, 0.02 until -f "$ENV{SIGNAL_TEST}/ready";
+      kill "TERM", $pid or die "could not signal the linter: $!";
+      waitpid($pid, 0) == $pid && $? == 256 or die "expected lint exit status 1\n";
+      select undef, undef, undef, 0.02 until -f "$ENV{SIGNAL_TEST}/terminated";
+      opendir(my $snapshots, $ENV{TMPDIR}) or die "opendir: $!";
+      grep { $_ ne "." && $_ ne ".." } readdir($snapshots) and die "snapshot leaked\n";
+    ' -- /bin/sh "$lint" "$valid" > "$work/signal-lint.out" 2>&1; then
+  echo "FAIL: TERM must stop validation and remove snapshots"
+  cat "$work/signal-lint.out"
+  fail=1
+fi
+
 # Rename the bucket during enumeration. Validation must keep using the
 # original directory and report the path supplied to the invocation.
 mkdir "$work/pinned-bucket" "$work/rename-bin" || exit 1
@@ -1566,18 +1663,16 @@ cp "$valid/busbar.json" "$work/-bucket/busbar.json" || exit 1
 expect_lint_output 1 "$work/non-regular/x.json: manifest must be a readable regular file" \
   sh "$lint" "$work/non-regular"
 mkdir "$work/fifo" && mkfifo "$work/fifo/busbar.json" || exit 1
-# Bound the check and kill the whole linter process group if a FIFO read hangs.
+# Bound the check and let the linter cancel validation if a FIFO read hangs.
 expect_lint_output 1 "$work/fifo/busbar.json: manifest must be a readable regular file" \
-  perl -MPOSIX=setpgid -e '
+  perl -e '
     my $pid = fork();
     defined $pid or die "fork: $!";
     if ($pid == 0) {
-      setpgid(0, 0) == 0 or die "setpgid: $!";
       exec @ARGV or die "exec: $!";
     }
     $SIG{ALRM} = sub {
-      kill "KILL", -$pid;
-      waitpid($pid, 0);
+      kill "TERM", $pid;
       die "manifest lint blocked on a FIFO\n";
     };
     alarm 10;

@@ -20,20 +20,32 @@ if [ "$#" -gt 1 ]; then
   exit 1
 fi
 dir=${1:-bucket}
+origin=$(pwd -P) || exit 1
+resolve_tool() {
+  tool=$(command -v "$1") || return 1
+  case $tool in
+    /*) printf '%s\n' "$tool" ;;
+    *) printf '%s/%s\n' "$origin" "$tool" ;;
+  esac
+}
 jq_failed() { echo "FAIL: jq could not execute manifest lint setup" >&2; exit 1; }
-jq_version=$(jq --version) || jq_failed
-if ! printf '%s\n' "$jq_version" | LC_ALL=C awk -F '[-.]' '
+jq_bin=$(resolve_tool jq) || jq_failed
+jq_version=$("$jq_bin" --version) || jq_failed
+awk_bin=$(resolve_tool awk) &&
+wc_bin=$(resolve_tool wc) &&
+tr_bin=$(resolve_tool tr) || { echo "FAIL: awk, wc, and tr are required to lint manifests" >&2; exit 1; }
+if ! printf '%s\n' "$jq_version" | LC_ALL=C "$awk_bin" -F '[-.]' '
   /^jq-[0-9]+\.[0-9]+([.-]|$)/ && ($2 > 1 || ($2 == 1 && $3 >= 7)) { supported = 1 }
   END { exit !supported }
 '; then
   printf 'FAIL: jq 1.7 or newer is required (found %s)\n' "$jq_version" >&2
   exit 1
 fi
-if ! command -v iconv >/dev/null 2>&1; then
+if ! iconv_bin=$(resolve_tool iconv); then
   echo "FAIL: iconv is required to validate manifest UTF-8" >&2
   exit 1
 fi
-if ! command -v perl >/dev/null 2>&1; then
+if ! perl_bin=$(resolve_tool perl); then
   echo "FAIL: perl is required to snapshot manifests safely" >&2
   exit 1
 fi
@@ -86,8 +98,7 @@ while :; do
     *) break ;;
   esac
 done
-display_dir=$(jq -nr --arg path "$dir" "$display_filter") || jq_failed
-origin=$(pwd -P) || exit 1
+display_dir=$("$jq_bin" -nr --arg path "$dir" "$display_filter") || jq_failed
 scripts_dir=$(dirname "$0") || exit 1
 case $scripts_dir in
   /*) ;;
@@ -95,7 +106,20 @@ case $scripts_dir in
 esac
 snapshot_dir=$(mktemp -d) || exit 1
 trap 'rm -rf "$snapshot_dir"' 0
-trap 'exit 1' HUP INT TERM
+child=
+cancelled=0
+cancel_validation() {
+  cancelled=1
+  if [ -n "$child" ]; then
+    trap '' HUP INT TERM
+    # Signal the PID first in case the child is still setting up its group.
+    kill -TERM "$child" 2>/dev/null || true
+    kill -TERM "-$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    exit 1
+  fi
+}
+trap cancel_validation HUP INT TERM
 case $snapshot_dir in
   /*) ;;
   *) snapshot_dir="$origin/$snapshot_dir" ;;
@@ -104,12 +128,14 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
 
 # Pin the bucket before enumeration. The validation shell and its snapshot
 # reader inherit this directory as their cwd even if the original path moves.
-perl -e '
+"$perl_bin" -e '
   use strict;
   use warnings;
   use Fcntl qw(O_RDONLY O_NONBLOCK O_NOFOLLOW);
+  use POSIX qw(setsid);
 
-  my ($dir, $display_dir, $origin, @command) = @ARGV;
+  defined(setsid()) or die "FAIL: could not isolate manifest validation: $!\n";
+  my ($dir, $display_dir, @command) = @ARGV;
   my $directory_flag = eval { Fcntl::O_DIRECTORY() } // 0;
   my $bucket;
   if (!sysopen($bucket, $dir, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | $directory_flag)
@@ -118,10 +144,8 @@ perl -e '
     print STDERR "$display_dir: $reason\n";
     exit 1;
   }
-  # Resolve relative PATH components against the caller cwd before running tools.
-  $ENV{PATH} = join ":", map { m{^/} ? $_ : "$origin/$_" } split /:/, ($ENV{PATH} // "/usr/bin:/bin"), -1;
   exec @command or die "FAIL: could not start manifest validation: $!\n";
-' -- "$dir" "$display_dir" "$origin" /bin/sh -c '
+' -- "$dir" "$display_dir" /bin/sh -c '
   set -u
   dir=$1
   display_dir=$2
@@ -134,6 +158,12 @@ perl -e '
   json_tokens_program=$9
   shift 9
   require_manifests=$1
+  jq_bin=$2
+  awk_bin=$3
+  perl_bin=$4
+  iconv_bin=$5
+  wc_bin=$6
+  tr_bin=$7
   fail=0
   found=
 
@@ -143,23 +173,23 @@ perl -e '
     for path do
       case $path in
         (*.[Jj][Ss][Oo][Nn])
-          jq -nr --arg path "${path#./}" "($display_filter) | ascii_downcase" || exit 1 ;;
+          "$jq_bin" -nr --arg path "${path#./}" "($display_filter) | ascii_downcase" || exit 1 ;;
       esac
     done
   ) || { echo "FAIL: jq could not format manifest names" >&2; exit 1; }
-  if ! printf "%s\n" "$names" | DISPLAY_DIR="$display_dir" awk "
+  if ! printf "%s\n" "$names" | DISPLAY_DIR="$display_dir" "$awk_bin" "
     seen[\$0]++ { print ENVIRON[\"DISPLAY_DIR\"] \": case-colliding manifest names: \" \$0; failed = 1 }
     END { exit failed }
   " >&2; then
     exit 1
   fi
   report() {
-    display=$(jq -nr --arg path "$f" "$display_filter") ||
+    display=$("$jq_bin" -nr --arg path "$f" "$display_filter") ||
       { echo "FAIL: jq could not format manifest path" >&2; exit 1; }
     printf "%s: %s\n" "$display" "$1"
   }
   snapshot() {
-    perl -e "$snapshot_program" -- "$path" "$((max_bytes + 1))" > "$snap"
+    "$perl_bin" -e "$snapshot_program" -- "$path" "$((max_bytes + 1))" > "$snap"
     case $? in
       0) return 0 ;;
       2) report "manifest must be a readable regular file" ;;
@@ -168,10 +198,10 @@ perl -e '
     return 1
   }
   strict_json() {
-    jq -n --stream -f "$strict_filter" -- "$snap" >/dev/null 2>&1
+    "$jq_bin" -n --stream -f "$strict_filter" -- "$snap" >/dev/null 2>&1
     case $? in
       0)
-        if perl -0777 -ne "$json_tokens_program" < "$snap"; then return 0; fi
+        if "$perl_bin" -0777 -ne "$json_tokens_program" < "$snap"; then return 0; fi
         report "not valid JSON" ;;
       4|5) report "not valid JSON" ;;
       10) report "not valid JSON: duplicate object key" ;;
@@ -200,18 +230,18 @@ perl -e '
           report "reserved Windows device name in manifest filename"
         elif ! snapshot; then
           : # snapshot already reported the failure
-        elif ! bytes=$(wc -c < "$snap"); then
+        elif ! bytes=$("$wc_bin" -c < "$snap"); then
           report "could not measure manifest size"
         elif [ "$bytes" -gt "$max_bytes" ]; then
           report "manifest exceeds maximum size of $max_bytes bytes"
-        elif [ "$(tr -d "\000" < "$snap" | wc -c)" != "$bytes" ]; then
+        elif [ "$("$tr_bin" -d "\000" < "$snap" | "$wc_bin" -c)" != "$bytes" ]; then
           report "manifest contains NUL byte"
-        elif ! iconv -f UTF-8 -t UTF-8 < "$snap" >/dev/null 2>&1; then
+        elif ! "$iconv_bin" -f UTF-8 -t UTF-8 < "$snap" >/dev/null 2>&1; then
           report "manifest contains invalid UTF-8"
         elif ! strict_json; then
           : # strict_json already reported the failure
         else
-          jq -ers --arg file "$f" -f "$filter" -- "$snap" 2>/dev/null
+          "$jq_bin" -ers --arg file "$f" -f "$filter" -- "$snap" 2>/dev/null
           case $? in
             0) found=1; continue ;;
             1) ;;
@@ -249,4 +279,7 @@ perl -e '
   printf "lint-manifests: no manifests in %s/ yet (the release commits bucket/busbar.json)\n" "$display_dir"
 ' sh "$dir" "$display_dir" "$scripts_dir/lint-manifest.jq" "$scripts_dir/check-strict-json.jq" \
   "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" "$snapshot_program" \
-  "$json_tokens_program" "$require_manifests"
+  "$json_tokens_program" "$require_manifests" "$jq_bin" "$awk_bin" "$perl_bin" "$iconv_bin" "$wc_bin" "$tr_bin" &
+child=$!
+[ "$cancelled" = 0 ] || cancel_validation
+wait "$child"
