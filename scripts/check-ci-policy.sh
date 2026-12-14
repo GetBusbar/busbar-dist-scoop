@@ -19,14 +19,42 @@ LC_ALL=C awk '
   function quote_escape(q, c, after) {
     return (q == dq && c == "\\") || (q == sq && c == sq && after == sq)
   }
-  function uncomment(s, q,    i, c) {
+  function uncomment(s, q,    i, c, before, after, boundary, closed_quote) {
+    boundary = (q == "") ? 1 : 0
     for (i = 1; i <= length(s); i++) {
       c = substr(s, i, 1)
-      if (quote_escape(q, c, substr(s, i + 1, 1))) i++
-      else if (q && c == q) q = ""
-      else if (!q && (c == sq || c == dq)) q = c
-      else if (!q && c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/))
+      before = (i > 1) ? substr(s, i - 1, 1) : ""
+      after = substr(s, i + 1, 1)
+      if (q) {
+        if (quote_escape(q, c, after)) i++
+        else if (c == q) {
+          q = ""
+          closed_quote = i
+          boundary = 0
+        }
+      } else if (c == "#" && (i == 1 || before ~ /[[:space:]]/)) {
         return trim(substr(s, 1, i - 1))
+      } else if (c ~ /[[:space:]]/) {
+        continue
+      } else if (boundary && (c == sq || c == dq)) {
+        q = c
+        boundary = 0
+      } else if (boundary && c == "!" &&
+                 match(substr(s, i), /^(!<[^>]+>|![^[:space:],{}\[\]]*)/)) {
+        i += RLENGTH - 1
+      } else if (boundary && c == "&" &&
+                 after != "" && after !~ /[[:space:],{}\[\]]/) {
+        if (match(substr(s, i + 1), /[[:space:],{}\[\]]/)) i += RSTART - 1
+        else break
+      } else if (c == "{" || c == "[" || c == ",") {
+        boundary = 1
+      } else if (c == "}" || c == "]") {
+        boundary = 0
+      } else if (c == ":" && (after == "" || after ~ /[[:space:],{}\[\]]/ || closed_quote == i - 1)) {
+        boundary = 1
+      } else if (!(boundary && (c == "-" || c == "?") && (after == "" || after ~ /[[:space:]]/))) {
+        boundary = 0
+      }
     }
     return trim(s)
   }
