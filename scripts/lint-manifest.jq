@@ -607,22 +607,31 @@ def hash_url_substitutions:
     basenameNoExt: ($basename | sub("\\.[^.]*\\z"; ""))
   };
 def check_effective_update_hash($urls; $hash; $captures; $current; $where):
-  [($captures + update_samples($current)) as $sample |
-    $urls | download_urls | strings | expand_update_template($sample) |
-    . as $download |
-    ($hash.url | if is_nonempty_str then
-      expand_update_template($sample + ($download | hash_url_substitutions))
-    else "" end) as $checksum |
-    (if ($hash.url | is_nonempty_str) and
-        ($checksum | (is_https_url | not) or contains("$")) then
-      "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
-    else empty end),
-    # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
-    (if $checksum == "" and
-        ($download | test("(?:downloads\\.)?sourceforge.net/projects?/[^/]+/(?:files/)?"; "i")) and
-        ($download | test("https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^/]+"; "i") | not) then
-      "\($where) automatically selects SourceForge SHA-1 hashing, but SHA-256 is required"
-    else empty end)] | unique[];
+  ([$urls | download_urls | strings] as $download_templates |
+   if ($download_templates | length) > 0 then
+     [($captures + update_samples($current)) as $sample |
+       $download_templates[] | expand_update_template($sample) |
+       . as $download |
+       ($hash.url | if is_nonempty_str then
+         expand_update_template($sample + ($download | hash_url_substitutions))
+       else "" end) as $checksum |
+       (if ($hash.url | is_nonempty_str) and
+           ($checksum | (is_https_url | not) or contains("$")) then
+         "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
+       else empty end),
+       # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
+       (if $checksum == "" and
+           ($download | test("(?:downloads\\.)?sourceforge.net/projects?/[^/]+/(?:files/)?"; "i")) and
+           ($download | test("https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^/]+"; "i") | not) then
+         "\($where) automatically selects SourceForge SHA-1 hashing, but SHA-256 is required"
+       else empty end)]
+   elif ($hash.url | is_nonempty_str) then
+     [($captures + update_samples($current)) as $sample |
+       ($hash.url | expand_update_template($sample)) as $checksum |
+       if ($checksum | (is_https_url | not) or contains("$")) then
+         "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
+       else empty end]
+   else [] end) | unique[];
 def check_update_capture_references($captures; $where):
   ($captures + {matchHead: "", matchTail: ""} | keys_unsorted) as $known |
   ([.. | strings | scan("\\$(match[A-Za-z0-9_]*)") | .[0]] | unique[]) as $key |
