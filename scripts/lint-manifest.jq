@@ -1010,6 +1010,12 @@ def check_architecture:
         end)
     end);
 
+def canonical_download_url:
+  split("#")[0] |
+  (try (capture("\\A(?<scheme>[Hh][Tt][Tt][Pp][Ss])://(?<host>[^/:?]+)(?::(?<port>[0-9]+))?(?<rest>.*)\\z") |
+    "\(.scheme | ascii_downcase)://\(.host | ascii_downcase)\(if .port == null or .port == "443" then "" else ":" + .port end)\(.rest | split("?") | (.[0] | decode_percent) + (if length > 1 then "?" + (.[1:] | join("?")) else "" end))")
+   catch .);
+
 def check_conflicting_url_hashes:
   . as $root |
   [
@@ -1023,7 +1029,7 @@ def check_conflicting_url_hashes:
     | select((.u | length) == (.h | length))
     | range(0; .u | length) as $i
     | select((.u[$i] | is_https_url) and (.h[$i] | is_sha256))
-    | {url: (.u[$i] | split("#")[0]), hash: .h[$i]}
+    | {url: (.u[$i] | canonical_download_url), hash: .h[$i]}
   ] | group_by(.url)[] | select(([.[].hash] | unique | length) > 1) |
     "conflicting sha256 hashes for download url: \(.[0].url | display)";
 
