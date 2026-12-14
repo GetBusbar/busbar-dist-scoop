@@ -294,6 +294,7 @@ LC_ALL=C awk '
     reserved = "^(default|workflow|stages|variables|include|image|services|before_script|after_script|cache|spec)$"
   }
   {
+    if (NR == 1) sub(/^\357\273\277/, "")
     check_anchors(NR - 1)
     indent = match($0, /[^ ]/) - 1
     if (indent < 0) next

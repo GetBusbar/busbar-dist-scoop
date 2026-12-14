@@ -553,6 +553,59 @@ reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "auto
 reject unknown-update-hash-mode release-full '.autoupdate.hash.mode = "extrat"' "autoupdate.hash.mode must be a supported Scoop hash mode"
 accept update-hash-mode release-full '.autoupdate.hash.mode = "download"'
 accept update-hash-download-without-url release-full '.autoupdate.hash = {mode: "download"}'
+reject update-hash-sourceforge-mode release-full '.autoupdate.hash.mode = "sourceforge"' \
+  "autoupdate.hash.mode sourceforge returns SHA-1"
+sourceforge_update='.autoupdate.architecture["64bit"].url = "https://downloads.sourceforge.net/project/busbar/$version/busbar.zip"'
+reject update-hash-sourceforge-auto release-full "$sourceforge_update | del(.autoupdate.hash)" \
+  "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
+reject update-hash-sourceforge-download-mode release-full "$sourceforge_update"' | .autoupdate.hash = {mode: "download"}' \
+  "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
+accept update-hash-sourceforge-checksum-override release-full "$sourceforge_update"' | .autoupdate.hash = {mode: "extract", url: "$baseurl/SHA256SUMS"}'
+accept update-hash-sourceforge-nonproject-url release-full '
+  .autoupdate.architecture["64bit"].url = "https://sourceforge.net/busbar/$version/busbar.zip" |
+  del(.autoupdate.hash)
+'
+for mode in metalink fosshub github; do
+  accept "update-hash-mode-$mode" release-full ".autoupdate.hash = {mode: \"$mode\"}"
+done
+accept update-hash-baseurl release-full '.autoupdate.hash.url = "$baseurl/SHA256SUMS"'
+accept update-hash-download-url release-full '
+  .autoupdate.architecture["64bit"] |= (.hash = {url: "$url.sha256"}) |
+  del(.autoupdate.hash)
+'
+accept update-hash-root-url release-full '
+  . + .architecture["64bit"] |
+  .autoupdate.url = .autoupdate.architecture["64bit"].url |
+  del(.architecture, .autoupdate.architecture) |
+  .autoupdate.hash.url = "$url.sha256"
+'
+reject update-hash-http-template release-full '.autoupdate.hash.url = "http://getbusbar.com/$version/SHA256SUMS"' \
+  "autoupdate.hash.url must be an https:// URL after expansion"
+reject update-hash-unresolved-template release-full '.autoupdate.hash.url = "$baseurl/$unknown/SHA256SUMS"' \
+  "autoupdate.hash.url must be an https:// URL after expansion with no unresolved placeholders"
+reject update-hash-decoded-space release-full '
+  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar%20windows.zip" |
+  .autoupdate.hash.url = "$baseurl/$basenameNoExt.sha256"
+' "autoupdate.hash.url must be an https:// URL after expansion"
+reject update-hash-second-download release-full '
+  .architecture["64bit"] |= (.url = [.url, "https://getbusbar.com/extra.zip"] | .hash = [.hash, .hash]) |
+  .autoupdate.architecture["64bit"].url |= [., "https://getbusbar.com/$version/extra%20asset.zip"] |
+  .autoupdate.hash.url = "$baseurl/$basenameNoExt.sha256"
+' "autoupdate.hash.url must be an https:// URL after expansion"
+reject update-hash-current-version release-full '
+  .version = "6.0.0" |
+  .autoupdate.hash.url = "https://getbusbar.com:6553$majorVersion/SHA256SUMS"
+' "autoupdate.hash.url must be an https:// URL after expansion"
+github_update='.homepage = "https://github.com/busbar/busbar" | .checkver = "github" |
+  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/$match1/busbar.zip"'
+accept github-update-match-one release-full "$github_update"
+accept github-object-update-match-one release-full "$github_update"' | .checkver = {github: .homepage}'
+accept github-object-replace-match-one release-full "$github_update"' | .checkver = {github: .homepage, replace: "$1"}'
+reject github-object-replace-match-two release-full "$github_update"' | .checkver = {github: .homepage, replace: "$2"}' \
+  'checkver.replace references nonexistent capture group "2"'
+reject github-update-match-two release-full "$github_update"' |
+  .autoupdate.architecture["64bit"].url |= sub("\\$match1"; "$match2")
+' 'unresolved autoupdate placeholder $match2'
 accept update-hash-rdf release-full '.autoupdate.hash.mode = "rdf"'
 for mode in extract json xpath rdf; do
   reject "update-hash-$mode-without-url" release-full ".autoupdate.hash = {mode: \"$mode\"}" \
@@ -601,12 +654,14 @@ reject update-hash-find-sha1 release-full '.autoupdate.hash.find = "^($sha1)$"' 
 reject update-hash-find-md5 release-full '.autoupdate.architecture["64bit"].hash.find = "^$sha256|$md5$"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
-accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
+accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$matchHead"'
+reject update-extract-build-metadata release-full '.extract_dir = "payload" | .autoupdate.extract_dir = "payload-$version"' \
+  'unsafe path in extract_dir under autoupdate after expansion: "payload-1.7.0+build.1"'
 reject reserved-expanded-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "COM$majorVersion"' "unsafe path in extract_dir under autoupdate after expansion"
 reject empty-build-update-extract release-full '.extract_dir = "payload" | .autoupdate.extract_dir = "payload.$buildVersion"' "unsafe path in extract_dir under autoupdate after expansion"
 reject root-update-extract-with-override release-full '.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
-accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"'
-arch_update_extract_with_root='.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-win-$version"'
+accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$matchHead"'
+arch_update_extract_with_root='.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-win-$matchHead"'
 accept arch-update-extract-with-root release-full "$arch_update_extract_with_root"
 reject arch-update-extract-with-root-update release-full "$arch_update_extract_with_root"' | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate.architecture.64bit is ignored when autoupdate has a root extract_dir"
 reject root-update-extract-count release-full '.extract_dir = ["bin", "doc"] | .autoupdate.extract_dir = "bin-$version"' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate"
@@ -678,7 +733,8 @@ fi
 
 policy="$root/scripts/check-ci-policy.sh"
 ci="$root/tests/fixtures/ci"
-for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml" "$ci/allowed-tags.yml"; do
+{ printf '\357\273\277' && cat "$ci/allowed-tags.yml"; } > "$work/allowed-tags-bom.yml" || exit 1
+for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml" "$ci/allowed-tags.yml" "$work/allowed-tags-bom.yml"; do
   if out=$(sh "$policy" "$config" 2>&1); then
     echo "ok: CI policy accepts ${config##*/}"
   else
