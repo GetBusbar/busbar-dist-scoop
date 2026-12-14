@@ -337,7 +337,7 @@ def url_embedded_versions($ver):
       (if ($ver | length) > 0 then
          gsub("(?<sep>\\A|[-_])[vV]?\($ver_re)(?=\\z|[-_]\($target_tok))"; .sep)
        else . end) |
-      scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!\($target_tok))-*[0-9A-Za-z]+(?:\\.-*[0-9A-Za-z]+)*)*(?:\\+-*[0-9A-Za-z]+(?:\\.-*[0-9A-Za-z]+)*(?:-(?!\($target_tok))-*[0-9A-Za-z]+(?:\\.-*[0-9A-Za-z]+)*)*)?)(?=\\z|[-_])") |
+      scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!\($target_tok))(?:[0-9A-Za-z]+|-+[0-9A-Za-z]*)(?:\\.(?:[0-9A-Za-z]+|-+[0-9A-Za-z]*))*)*(?:\\+(?:[0-9A-Za-z]+|-+[0-9A-Za-z]*)(?:\\.(?:[0-9A-Za-z]+|-+[0-9A-Za-z]*))*(?:-(?!\($target_tok))(?:[0-9A-Za-z]+|-+[0-9A-Za-z]*)(?:\\.(?:[0-9A-Za-z]+|-+[0-9A-Za-z]*))*)*)?)(?=\\z|[-_])") |
       .[0] | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end))
   ] | unique;
 def check_url_version($url; $ver; $where):
@@ -1010,10 +1010,18 @@ def check_architecture:
         end)
     end);
 
+def decode_unreserved:
+  gsub("(?<esc>%[0-9a-fA-F]{2})";
+    (.esc | ascii_upcase) as $u |
+    if $u | test("\\A%(?:3[0-9]|4[1-9A-F]|5[0-9A]|6[1-9A-F]|7[0-9A]|2D|2E|5F|7E)\\z") then
+      $u | decode_percent
+    else $u end);
+
 def canonical_download_url:
   split("#")[0] |
   (try (capture("\\A(?<scheme>[Hh][Tt][Tt][Pp][Ss])://(?<host>[^/:?]+)(?::(?<port>[0-9]+))?(?<rest>.*)\\z") |
-    "\(.scheme | ascii_downcase)://\(.host | ascii_downcase)\(if .port == null or .port == "443" then "" else ":" + .port end)\(.rest | split("?") | (.[0] | decode_percent) + (if length > 1 then "?" + (.[1:] | join("?")) else "" end))")
+    (.port | if . == null then null else sub("\\A0+"; "") | if . == "" then "0" else . end end) as $port |
+    "\(.scheme | ascii_downcase)://\(.host | ascii_downcase)\(if $port == null or $port == "443" then "" else ":" + $port end)\(.rest | split("?") | (.[0] | decode_unreserved) + (if length > 1 then "?" + (.[1:] | join("?")) else "" end))")
    catch .);
 
 def check_conflicting_url_hashes:
