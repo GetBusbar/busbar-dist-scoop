@@ -17,6 +17,7 @@ def unknown_fields($allowed; $where):
 def valid_arch: . == "64bit" or . == "32bit" or . == "arm64";
 
 def is_nonempty_str: (type == "string") and test("\\S");
+def has_unresolved_placeholder: test("\\$[A-Za-z0-9_]+");
 def is_semver:
   (type == "string") and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
 def is_https_url:
@@ -527,7 +528,9 @@ def check_update_hash($where):
       elif $key == "mode" then
         if (.mode | type == "string" and ascii_downcase == "sourceforge") then
           "\($where).mode sourceforge returns SHA-1, but SHA-256 is required"
-        elif (.mode | IN("extract", "json", "xpath", "rdf", "metalink", "fosshub", "github", "download")) then empty
+        elif (.mode | type == "string" and ascii_downcase == "metalink") then
+          "\($where).mode metalink can return SHA-1 or MD5, but SHA-256 is required"
+        elif (.mode | IN("extract", "json", "xpath", "rdf", "fosshub", "github", "download")) then empty
         else "\($where).mode must be a supported Scoop hash mode" end
       elif $key == "xpath" then
         if (.xpath | is_xpath) then empty else "\($where).xpath must be a valid XPath node selection" end
@@ -616,7 +619,7 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
          expand_update_template($sample + ($download | hash_url_substitutions))
        else "" end) as $checksum |
        (if ($hash.url | is_nonempty_str) and
-           ($checksum | (is_https_url | not) or contains("$")) then
+           ($checksum | (is_https_url | not) or has_unresolved_placeholder) then
          "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
        else empty end),
        # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
@@ -628,7 +631,7 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
    elif ($hash.url | is_nonempty_str) then
      [($captures + update_samples($current)) as $sample |
        ($hash.url | expand_update_template($sample)) as $checksum |
-       if ($checksum | (is_https_url | not) or contains("$")) then
+       if ($checksum | (is_https_url | not) or has_unresolved_placeholder) then
          "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
        else empty end]
    else [] end) | unique[];
@@ -661,7 +664,7 @@ def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $c
   select(all($urls[]; is_https_url)) |
   " under \($where)" as $scope |
   [($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
-    ($expanded[] | select(contains("$")) |
+    ($expanded[] | select(has_unresolved_placeholder) |
       "url\($scope) contains an unresolved placeholder after expansion: \(. | display)"),
     check_url($expanded; $scope),
     ($expanded | check_cache_filename($sample.version; $scope)),
