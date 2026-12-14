@@ -38,6 +38,12 @@ LC_ALL=C awk '
     # Retain flow collection and quote state across physical lines.
     for (i = 1; i <= length(s); i++) {
       c = substr(s, i, 1)
+      if (!flow_quote && flow_key_start[flow_depth] && c !~ /[[:space:]]/) {
+        flow_key_start[flow_depth] = 0
+        if (!approved_suffix &&
+            substr(s, i) ~ /^(BUSBAR_POOL_SUFFIX[[:space:]]*:([[:space:],{}\[\]]|$)|("BUSBAR_POOL_SUFFIX"|\047BUSBAR_POOL_SUFFIX\047)[[:space:]]*:)/)
+          report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
+      }
       if (c == "\\" && flow_key[flow_depth])
         report(NR, "escaped YAML keys are unsupported")
       if (flow_quote) {
@@ -47,10 +53,12 @@ LC_ALL=C awk '
         flow_quote = c
       } else if (c == "{" || c == "[") {
         flow_map[++flow_depth] = (c == "{")
+        flow_key_start[flow_depth] = 1
         flow_key[flow_depth] = flow_map[flow_depth]
       } else if (c == "}" || c == "]") {
         if (--flow_depth == 0) return
       } else if (c == ",") {
+        flow_key_start[flow_depth] = 1
         flow_key[flow_depth] = flow_map[flow_depth]
       } else if (c == ":" && (substr(s, i + 1, 1) ~ /[[:space:],{}\[\]]/ ||
                              substr(s, i + 1, 1) == "" || substr(s, i - 1, 1) == dq ||
@@ -148,6 +156,8 @@ LC_ALL=C awk '
     if (s == "") next
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
+    approved_suffix = rules && rule == 2 && indent > rule_indent &&
+                      s ~ /^variables:[[:space:]]+\{[[:space:]]*BUSBAR_POOL_SUFFIX:[[:space:]]*"-protected"[[:space:]]*\}$/
     if (flow_depth) check_flow_keys(s)
     else if (match(s, /^(-[[:space:]]+)?(("([^"\\]|\\.)*"|\047[^\047]*\047|[^: "\047]+)[[:space:]]*:[[:space:]]*([&!][^[:space:]]+[[:space:]]+)?)?[{\[]/))
       check_flow_keys(substr(s, RLENGTH))
@@ -199,12 +209,6 @@ LC_ALL=C awk '
     if (field ~ /^[!&]/ ||
         field ~ /[{,][[:space:]]*[!&][^:]*:/)
       report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
-    approved_suffix = rules && rule == 2 && indent > rule_indent &&
-                      s ~ /^variables:[[:space:]]+\{[[:space:]]*BUSBAR_POOL_SUFFIX:[[:space:]]*"-protected"[[:space:]]*\}$/
-    if (!approved_suffix &&
-        field ~ /(^|[,{[:space:]])["\047]?BUSBAR_POOL_SUFFIX["\047]?[[:space:]]*:/ &&
-        field !~ /^["\047]?BUSBAR_POOL_SUFFIX["\047]?:([[:space:]]|$)/)
-      report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
     if (workflow && s ~ /^rules:[[:space:]]*$/) {
       if (++rule_lists != 1) report(NR, "duplicate workflow.rules list")
       rules = 1
