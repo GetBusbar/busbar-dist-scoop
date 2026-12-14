@@ -104,6 +104,33 @@ for suffix in '' / // /. /./ /././; do
 done
 expect_fail empty-json "empty manifest file" "$work"
 expect_fail multiple-json "manifest must contain exactly one JSON object" "$work"
+mkdir "$work/oversized-manifest" "$work/broken-jq" || exit 1
+dd if=/dev/zero of="$work/oversized-manifest/busbar.json" bs=1048577 count=1 2>/dev/null || exit 1
+expect_fail oversized-manifest "manifest exceeds maximum size of 1048576 bytes" "$work"
+printf '#!/bin/sh\nexit 126\n' > "$work/broken-jq/jq" || exit 1
+chmod +x "$work/broken-jq/jq" || exit 1
+if out=$(PATH="$work/broken-jq:$PATH" sh "$lint" "$fx/empty" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "FAIL: jq could not execute manifest lint setup"; then
+  echo "FAIL: empty bucket must reject a broken jq: $out"
+  fail=1
+fi
+for valid in first last; do
+  mixed="$work/mixed-$valid"
+  mkdir "$mixed" || exit 1
+  case $valid in
+    first) cp "$fx/toplevel/busbar.json" "$mixed/a.json" &&
+             cp "$fx/no-version/busbar.json" "$mixed/z.json" || exit 1
+           bad=z ;;
+    last)  cp "$fx/no-version/busbar.json" "$mixed/a.json" &&
+             cp "$fx/toplevel/busbar.json" "$mixed/z.json" || exit 1
+           bad=a ;;
+  esac
+  if out=$(sh "$lint" "$mixed" 2>&1) ||
+    ! printf '%s\n' "$out" | grep -Fxq "$mixed/$bad.json: missing version"; then
+    echo "FAIL: mixed bucket must diagnose $bad.json: $out"
+    fail=1
+  fi
+done
 if out=$(sh "$lint" "$work/nested" 2>&1) ||
   ! printf '%s\n' "$out" | grep -Fxq "$work/nested/windows/busbar.json: nested manifest not allowed"; then
   echo "FAIL: nested manifest must be refused: $out"
@@ -183,7 +210,7 @@ accept array-download toplevel '.url = [.url, "https://getbusbar.com/README.txt"
 reject duplicate-download-url toplevel '.url = [.url, .url] | .hash = [.hash, ("1" * 64)]' "duplicate url"
 reject overflow-port toplevel '.url = "https://getbusbar.com:65536/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 reject zero-port toplevel '.url = "https://getbusbar.com:0/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
-accept valid-ports toplevel '.url = ["https://getbusbar.com:443/busbar.zip", "https://getbusbar.com:8443/busbar.zip"] | .hash = [.hash, .hash]'
+accept valid-ports toplevel '.url = ["https://getbusbar.com:443/busbar.zip", "https://getbusbar.com:8443/README.txt"] | .hash = [.hash, .hash]'
 accept inherited-download toplevel '.architecture = {"64bit":{"extract_dir":"bin"}}'
 accept inherited-url toplevel '.architecture = {"64bit":{"hash":.hash}}'
 accept inherited-hash toplevel '.architecture = {"64bit":{"url":.url}}'
@@ -233,15 +260,22 @@ reject checkver-object-empty-replace release-full 'del(.checkver.jsonpath) | .ch
 accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver.regex = "[0-9.]+" | .checkver.replace = "$0"'
 accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/rss/channel/item[1]/title"'
 accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@stable=\"true\"]/version/text()"'
-accept xpath-function release-full 'del(.checkver.jsonpath) | .checkver.xpath = "string(//tag[1])"'
+accept xpath-tag release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//tag[1]"'
+accept xpath-union release-full '.checkver.xpath = "(//tag | /root/version)[1]"'
 accept xpath-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//child::ns:release[contains(@name, \"[]()\") and position() <= 2]/@version"'
-for xpath in '//tag[1' '//tag]' 'string(//tag' '//tag)' '//tag[@name="release]' \
+for xpath in '//tag[1' '//tag]' 'string(//tag' 'string(//tag[1])' '1 + 2' '//tag)' '//tag[@name="release]' \
     '//tag[]' '//tag/' '//tag//' '//tag[1 and]' '//tag !=' '//tag |' \
     '//child:::tag' '//bogus::tag' '//bad%name' '//ns:1tag'; do
   reject invalid-xpath release-full "del(.checkver.jsonpath) | .checkver.xpath = $(jq -n --arg xpath "$xpath" '$xpath')" \
     "checkver.xpath must be a valid version extractor"
 done
 reject xpath-control release-full '.checkver.xpath = "//tag[\u00011]"' "checkver.xpath must be a valid version extractor"
+accept jsonpath-recursive-filter release-full '.checkver.jp = "$..assets[?(@.size >= 1 && @.name == \u0027a]b\u0027)][\u0027version\u0027]"'
+accept jsonpath-regex-filter release-full '.checkver.jp = "$.assets[?(@.name =~ /\\.zip$/i)].version"'
+accept jsonpath-array release-full '.checkver.jp = "$[\u0027versions\u0027][*][0]"'
+reject jsonpath-unclosed release-full '.checkver.jsonpath = "$.version["' "checkver.jsonpath must be a valid version extractor"
+reject jsonpath-trailing-dot release-full '.checkver.jp = "$.version."' "checkver.jp must be a valid version extractor"
+reject jsonpath-unclosed-quote release-full '.checkver.jp = "$[\u0027version]"' "checkver.jp must be a valid version extractor"
 
 accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
 reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
@@ -263,7 +297,14 @@ reject invalid-autoupdate-entry release-full '.autoupdate.architecture["64bit"] 
 reject missing-autoupdate-arch-url release-full '.autoupdate.architecture["64bit"] = {}' "missing url under autoupdate.architecture.64bit"
 reject unversioned-update release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/zip"' 'url under autoupdate.architecture.64bit must contain the $version placeholder'
 reject invalid-update-hash release-full '.autoupdate.hash = []' "autoupdate.hash must be an object"
-reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "autoupdate.hash.mode must be a non-empty string"
+reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "autoupdate.hash.mode must be a supported Scoop hash mode"
+reject unknown-update-hash-mode release-full '.autoupdate.hash.mode = "extrat"' "autoupdate.hash.mode must be a supported Scoop hash mode"
+accept update-hash-mode release-full '.autoupdate.hash.mode = "download"'
+accept update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets[?(@.name == \u0027$basename\u0027)].sha256"'
+reject invalid-update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets["' "autoupdate.hash.jsonpath must be a valid JSONPath"
+reject invalid-update-hash-jp release-full '.autoupdate.architecture["64bit"].hash.jp = "$."' "autoupdate.architecture.64bit.hash.jp must be a valid JSONPath"
+accept update-hash-xpath release-full '.autoupdate.hash.xpath = "//asset[@name=\"$basename\"]/sha256"'
+reject invalid-update-hash-xpath release-full '.autoupdate.hash.xpath = "string(//sha256)"' "autoupdate.hash.xpath must be a valid XPath node selection"
 accept update-hash-regex release-full '.autoupdate.hash.regex = "^$sha256\\s+\\*?$basename$"'
 accept update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "(?:$sha512|$sha1|$md5):$url/$version/$matchHead/$match1/$1/$9$"'
 reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
@@ -286,7 +327,19 @@ accept non-reserved-shim toplevel '.bin = [["bin/COM10.exe", "AUXiliary"]]'
 reject duplicate-shim-target toplevel '.bin = ["bin/busbar.exe", "tools/busbar.exe"]' "duplicate bin shim name"
 reject duplicate-shim-alias toplevel '.bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar"]]' "duplicate bin shim name"
 accept override-shim-architecture release-full '.architecture["64bit"].bin = [["tools/other.exe", "Busbar.EXE"]]'
-reject duplicate-shim-architecture release-full '.architecture["64bit"].bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar.EXE"]]' "duplicate bin shim name under architecture.64bit"
+accept distinct-shim-architecture release-full '.architecture["64bit"].bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar.EXE"]]'
+reject duplicate-explicit-shim-extension toplevel '.bin = ["busbar.exe.exe", ["other.exe", "busbar.exe"]]' "duplicate bin shim name"
+reject trailing-dot-bin toplevel '.bin = "payload./busbar.exe"' "unsafe path in bin"
+reject trailing-dot-alias toplevel '.bin = [["busbar.exe", "busbar."]]' "unsafe bin alias"
+reject trailing-space-alias toplevel '.bin = [["busbar.exe", "busbar "]]' "unsafe bin alias"
+reject trailing-dot-extract toplevel '.extract_dir = "sub/dir."' "unsafe path in extract_dir"
+reject trailing-space-extract toplevel '.extract_dir = "sub /dir"' "unsafe path in extract_dir"
+reject trailing-dot-update-extract release-full '.extract_dir = "payload" | .autoupdate.extract_dir = "payload-$version."' "unsafe path in extract_dir under autoupdate"
+reject trailing-dot-arch-update-extract release-full '.architecture["64bit"].extract_dir = "payload" | .autoupdate.architecture["64bit"].extract_dir = "payload./$version"' "unsafe path in extract_dir under autoupdate.architecture.64bit"
+reject empty-dns-label toplevel '.url = "https://getbusbar..com/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
+reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP#release"] | .hash = [.hash, .hash]' "duplicate download destination filename"
+reject duplicate-download-rename toplevel '.url = ["https://getbusbar.com/a.zip#/same.zip", "https://getbusbar.com/b.zip#/SAME.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
+accept distinct-download-renames toplevel '.url = ["https://getbusbar.com/a/bundle.zip#/a.zip", "https://getbusbar.com/b/bundle.zip#/b.zip"] | .hash = [.hash, .hash]'
 
 fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + tostring + ("x" * 1000))]'
 expect_fail many-errors "... (11 additional errors omitted)" "$work"
@@ -367,12 +420,19 @@ policy_job scalar-tags "tags must be a runner tag list" <<'EOF_YAML'
   tags: block
   script: echo ok
 EOF_YAML
+for scalar in true false null '~' 123 1.5; do
+  policy_job non-string-tag "runner tags must be strings" <<EOF_YAML
+  timeout: 3h
+  tags: [$scalar]
+  script: echo ok
+EOF_YAML
+done
 cat "$ci/allowed-tags.yml" > "$work/variable-keywords.yml" || exit 1
 cat >> "$work/variable-keywords.yml" <<'EOF_YAML'
 
 audit-example:
   timeout: 3h
-  tags: [nix-protected]
+  tags: [nix-protected, "true", "123"]
   variables:
     timeout: "30s"
     tags: "nix"
@@ -382,7 +442,7 @@ audit-example:
         timeout: "30s"
         tags: "nix"
     - if: '$CI_COMMIT_TAG'
-      variables: {timeout: "30s", tags: "nix"}
+      variables: {timeout: "30s", tags: "nix", example: "back\\slash"}
   script: echo ok
 EOF_YAML
 if ! out=$(sh "$policy" "$work/variable-keywords.yml" 2>&1); then
@@ -392,6 +452,22 @@ fi
 policy_job flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
   timeout: 3h
   variables: {BUSBAR_POOL_SUFFIX: ""}
+EOF_YAML
+policy_job escaped-job-flow-suffix "escaped YAML keys are unsupported" <<'EOF_YAML'
+  timeout: 3h
+  tags: [nix-protected]
+  variables: {"BUSBAR_POOL_SUFF\x49X": ""}
+  script: echo ok
+EOF_YAML
+policy_job escaped-rule-flow-suffix "escaped YAML keys are unsupported" <<'EOF_YAML'
+  timeout: 3h
+  tags: [nix-protected]
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+      variables: {
+        OTHER: "a,b:c", "BUSBAR_POOL_SUFF\x49X": ""
+      }
+  script: echo ok
 EOF_YAML
 policy_job block-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
   timeout: 3h
@@ -496,11 +572,19 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$limit" = 20971520 ] || exit 2
 case "$DOWNLOAD_CASE" in
-  oversized) head -c 20971522 /dev/zero ;;
+  oversized) head -c "$((limit + 4096))" /dev/zero ;;
   interrupted) printf '%s' partial; exit 18 ;;
   complete|bad-checksum) printf '%s' complete ;;
 esac
 EOF_CURL
+cat > "$work/mock-bin/wc" <<'EOF_WC'
+#!/bin/sh
+bytes=$("$REAL_WC" "$@") || exit 1
+if [ "$DOWNLOAD_CASE" = oversized ]; then
+  printf '%s\n' "$bytes" > capped-download-size
+fi
+printf '%s\n' "$bytes"
+EOF_WC
 cat > "$work/mock-bin/sha256sum" <<'EOF_CHECKSUM'
 #!/bin/sh
 : > checksum-called
@@ -518,7 +602,9 @@ awk -v expected="$sum  jq.download" '
 ' || exit 1
 [ "$DOWNLOAD_CASE" != bad-checksum ]
 EOF_CHECKSUM
-chmod +x "$work/mock-bin/curl" "$work/mock-bin/sha256sum" || exit 1
+chmod +x "$work/mock-bin/curl" "$work/mock-bin/sha256sum" "$work/mock-bin/wc" || exit 1
+REAL_WC=$(command -v wc) || exit 1
+export REAL_WC
 for download_case in oversized interrupted; do
   if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE="$download_case" \
       sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) ||
@@ -529,6 +615,11 @@ for download_case in oversized interrupted; do
     fail=1
   fi
 done
+if ! [ -f "$work/download/capped-download-size" ] ||
+  ! [ "$(cat "$work/download/capped-download-size")" -eq 20971521 ]; then
+  echo "FAIL: jq bootstrap must cap the downloaded file at 20971521 bytes"
+  fail=1
+fi
 if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=bad-checksum \
     sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) ||
   [ ! -f "$work/download/checksum-called" ] || [ -e "$work/download/jq.download" ] ||

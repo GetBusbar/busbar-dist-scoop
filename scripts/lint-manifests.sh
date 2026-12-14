@@ -2,7 +2,9 @@
 # Lint Scoop manifests in a bucket directory (default: bucket/).
 set -u
 dir=${1:-bucket}
-command -v jq >/dev/null || { echo "FAIL: jq is not installed on this host"; exit 1; }
+jq_failed() { echo "FAIL: jq could not execute manifest lint setup" >&2; exit 1; }
+jq_version=$(jq --version) || jq_failed
+max_bytes=1048576
 display_filter='$path | @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
   if .control == "\u2028" then "\\u2028"
   elif .control == "\u2029" then "\\u2029"
@@ -18,7 +20,7 @@ while :; do
     *) break ;;
   esac
 done
-display_dir=$(jq -nr --arg path "$dir" "$display_filter")
+display_dir=$(jq -nr --arg path "$dir" "$display_filter") || jq_failed
 if [ -L "$dir" ]; then
   printf '%s: symlinked bucket root not allowed\n' "$display_dir" >&2
   exit 1
@@ -28,7 +30,7 @@ if ! [ -d "$dir" ] || ! [ -r "$dir" ] || ! [ -x "$dir" ]; then
   exit 1
 fi
 filter="$(dirname "$0")/lint-manifest.jq"
-printf 'lint-manifests: %s, %s/\n' "$(jq --version)" "$display_dir"
+printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
 
 # Check collisions across the entire bucket, including across find batches.
 # Encode each name so newlines in filenames cannot split collision records.
@@ -39,7 +41,7 @@ names=$(
         jq -nr --arg path "${path##*/}" "($display_filter) | ascii_downcase" || exit 1 ;;
     esac
   done
-) || exit 1
+) || jq_failed
 if ! printf '%s\n' "$names" | DISPLAY_DIR="$display_dir" awk '
   seen[$0]++ { print ENVIRON["DISPLAY_DIR"] ": case-colliding manifest names: " $0; failed = 1 }
   END { exit failed }
@@ -54,16 +56,22 @@ case $dir in
   *) scan=./$dir ;;
 esac
 scan=${scan%/}
-find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
+# Keep diagnostics on the original stdout and capture one marker per
+# successful batch containing a manifest.
+exec 3>&1
+manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
   base=$1
   dir=$2
   filter=$3
   display_filter=$4
-  shift 4
+  max_bytes=$5
+  shift 5
   fail=0
+  found=
   report() {
-    display=$(jq -nr --arg path "$f" "$display_filter")
-    printf "%s: %s\n" "$display" "$1"
+    display=$(jq -nr --arg path "$f" "$display_filter") ||
+      { echo "FAIL: jq could not format manifest path" >&2; exit 1; }
+    printf "%s: %s\n" "$display" "$1" >&3
   }
   for path do
     [ "$path" != "${base:-/}" ] || continue
@@ -85,10 +93,14 @@ find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
           report "reserved Windows device name in manifest filename"
         elif ! [ -f "$path" ] || ! [ -r "$path" ]; then
           report "manifest must be a readable regular file"
+        elif ! bytes=$(wc -c < "$path"); then
+          report "could not measure manifest size"
+        elif [ "$bytes" -gt "$max_bytes" ]; then
+          report "manifest exceeds maximum size of $max_bytes bytes"
         else
-          jq -ers --arg file "$f" -f "$filter" -- "$path" 2>/dev/null
+          jq -ers --arg file "$f" -f "$filter" -- "$path" >&3 2>/dev/null
           case $? in
-            0) continue ;;
+            0) found=1; continue ;;
             1) ;;
             4|5) report "not valid JSON" ;;
             *) report "jq could not validate manifest" ;;
@@ -105,10 +117,10 @@ find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
         fi ;;
     esac
   done
+  printf "%s" "$found"
   exit "$fail"
-' sh "$scan" "$dir" "$filter" "$display_filter" {} + || exit 1
+' sh "$scan" "$dir" "$filter" "$display_filter" "$max_bytes" {} +) || exit 1
+exec 3>&-
 
-for f in "$dir"/*.json "$dir"/.[!.]*.json "$dir"/..?*.json "$dir"/.json; do
-  [ ! -f "$f" ] || exit 0
-done
+[ -z "$manifests" ] || exit 0
 printf 'lint-manifests: no manifests in %s/ yet (the release commits bucket/busbar.json)\n' "$display_dir"

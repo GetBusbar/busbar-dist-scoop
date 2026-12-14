@@ -34,6 +34,31 @@ LC_ALL=C awk '
     }
     return out
   }
+  function check_flow_keys(s,    i, c) {
+    # Retain flow collection and quote state across physical lines.
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "\\" && flow_key[flow_depth])
+        report(NR, "escaped YAML keys are unsupported")
+      if (flow_quote) {
+        if (flow_quote == dq && c == "\\") i++
+        else if (c == flow_quote) flow_quote = ""
+      } else if (c == sq || c == dq) {
+        flow_quote = c
+      } else if (c == "{" || c == "[") {
+        flow_map[++flow_depth] = (c == "{")
+        flow_key[flow_depth] = flow_map[flow_depth]
+      } else if (c == "}" || c == "]") {
+        if (--flow_depth == 0) return
+      } else if (c == ",") {
+        flow_key[flow_depth] = flow_map[flow_depth]
+      } else if (c == ":" && (substr(s, i + 1, 1) ~ /[[:space:],{}\[\]]/ ||
+                             substr(s, i + 1, 1) == "" || substr(s, i - 1, 1) == dq ||
+                             substr(s, i - 1, 1) == sq)) {
+        flow_key[flow_depth] = 0
+      }
+    }
+  }
   function report(line, message) {
     print FILENAME ":" line ": " message
     failed = 1
@@ -57,6 +82,11 @@ LC_ALL=C awk '
         return
       }
       s = scalar[name]
+    }
+    if (s == unquote(s) && (tolower(s) ~ /^(true|false|null|~|yes|no|on|off|y|n|[+-]?\.inf|\.nan)$/ ||
+        s ~ /^[+-]?(0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9][0-9_]*)([eE][+-]?[0-9][0-9_]*)?)$/)) {
+      report(line, "runner tags must be strings")
+      return
     }
     s = unquote(s)
     if (s ~ /^(native|nix|linux|x86)$/)
@@ -118,6 +148,9 @@ LC_ALL=C awk '
     if (s == "") next
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
+    if (flow_depth) check_flow_keys(s)
+    else if (match(s, /^(-[[:space:]]+)?(("([^"\\]|\\.)*"|\047[^\047]*\047|[^: "\047]+)[[:space:]]*:[[:space:]]*([&!][^[:space:]]+[[:space:]]+)?)?[{\[]/))
+      check_flow_keys(substr(s, RLENGTH))
     if (s ~ /^(-[[:space:]]+)?\?([[:space:]:]|$)/)
       report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
 
@@ -213,7 +246,7 @@ LC_ALL=C awk '
       next
     }
     if (field ~ /^["\047]/) {
-      if (!match(field, /^("[^"]+"|\047[^\047]+\047)[[:space:]]*:([[:space:]]|$)/)) next
+      if (!match(field, /^("([^"\\]|\\.)+"|\047([^\047]|\047\047)+\047)[[:space:]]*:([[:space:]]|$)/)) next
       key = substr(field, 1, RLENGTH)
       sub(/:[[:space:]]*$/, "", key)
       key = unquote(trim(key))
