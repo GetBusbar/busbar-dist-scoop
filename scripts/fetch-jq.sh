@@ -27,4 +27,12 @@ else
   printf '%s  jq.download\n' "$sum" | shasum -a 256 -c -
 fi
 chmod 700 jq.download
+if [ -d jq ]; then
+  echo "jq install destination is a directory" >&2
+  exit 1
+fi
 mv jq.download jq
+if ! [ -f jq ] || ! [ -x jq ] || [ -L jq ]; then
+  echo "jq install destination must be an executable regular file" >&2
+  exit 1
+fi

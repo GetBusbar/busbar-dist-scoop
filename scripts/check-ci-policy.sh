@@ -81,6 +81,56 @@ LC_ALL=C awk '
   function anchor_name(s) {
     return substr(s, 2, match(s " ", /[[:space:]]/) - 2)
   }
+  function count_anchors(s,    i, c, after, before, boundary, count, end, closed_quote) {
+    boundary = anchor_flow ? anchor_boundary : 1
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      after = substr(s, i + 1, 1)
+      before = substr(s, i - 1, 1)
+      if (anchor_quote) {
+        if ((anchor_quote == dq && c == "\\") ||
+            (anchor_quote == sq && c == sq && after == sq)) i++
+        else if (c == anchor_quote) {
+          anchor_quote = ""
+          closed_quote = i
+          boundary = 0
+        }
+      } else if (c == "#" && (i == 1 || before ~ /[[:space:]]/)) break
+      else if (c ~ /[[:space:]]/) continue
+      else if (boundary && (c == sq || c == dq)) {
+        anchor_quote = c
+        anchor_quote_indent = indent
+      }
+      else if (c == "&" && (boundary || before ~ /[[:space:]:]/) &&
+               after != "" && after !~ /[[:space:],{}\[\]]/) {
+        count++
+        boundary = 1
+        end = match(substr(s, i + 1), /[[:space:],{}\[\]]/)
+        if (!end) break
+        i += end - 1
+      } else if (boundary && c ~ /[\[{]/) {
+        anchor_flow++
+      } else if (anchor_flow && c ~ /[\]}]/) {
+        anchor_flow--
+        boundary = 0
+      } else if (anchor_flow && c == ",") boundary = 1
+      else if (c == ":" && (after == "" || after ~ /[[:space:]]/ ||
+                            (anchor_flow && (after ~ /[,{}\[\]]/ || closed_quote == i - 1)))) boundary = 1
+      else if (!(boundary && c ~ /[-?]/ && after ~ /[[:space:]]/)) boundary = 0
+    }
+    anchor_boundary = boundary
+    return count
+  }
+  function check_anchors(line) {
+    if (anchors > tracked_anchor)
+      report(line, "YAML anchors are unsupported in this position")
+    anchors = tracked_anchor = 0
+  }
+  function track_anchor(name) {
+    if (!inside_flow) tracked_anchor = 1
+    delete scalar[name]
+    delete sequence[name]
+  }
   function check_tag(s, line,    name) {
     s = trim(s)
     if (s ~ /^\*[A-Za-z0-9_.-]+$/) {
@@ -215,12 +265,16 @@ LC_ALL=C awk '
     reserved = "^(default|workflow|stages|variables|include|image|services|before_script|after_script|cache|spec)$"
   }
   {
+    check_anchors(NR - 1)
     indent = match($0, /[^ ]/) - 1
     if (indent < 0) next
     s = uncomment($0)
     if (s == "") next
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
+    inside_flow = anchor_flow || flow_depth
+    if (!anchor_flow && indent <= anchor_quote_indent) anchor_quote = ""
+    anchors = count_anchors($0)
     approved_suffix = rules && rule == 2 && indent > rule_indent &&
                       s ~ /^variables:[[:space:]]+\{[[:space:]]*BUSBAR_POOL_SUFFIX:[[:space:]]*"-protected"[[:space:]]*\}$/
     if (flow_depth) check_flow_keys(s)
@@ -278,6 +332,7 @@ LC_ALL=C awk '
         item = trim(substr(s, 2))
         if (item ~ /^&[A-Za-z0-9_.-]+[[:space:]]/) {
           name = anchor_name(item)
+          track_anchor(name)
           item = trim(substr(item, length(name) + 2))
           scalar[name] = item
         }
@@ -451,6 +506,7 @@ LC_ALL=C awk '
     is_tags = key == "tags" && !in_variables
     if (is_tags && job_property) job_tags = 1
     if (is_tags || name != "") {
+      if (name != "") track_anchor(name)
       tag_line = NR
       tag_indent = indent
       tag_list = is_tags
@@ -460,6 +516,7 @@ LC_ALL=C awk '
     }
   }
   END {
+    check_anchors(NR)
     if (retry_flow_line) report(retry_flow_line, "incomplete retry mapping or retry.when list")
     if (retry_line) finish_retry()
     if (tag_line) finish_list()
