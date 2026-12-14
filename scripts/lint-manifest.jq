@@ -410,6 +410,24 @@ def check_replace_references($pattern; $replacement):
     select(if test("\\A[0-9]+\\z") then tonumber > $numbered
            else $names | index($ref) == null end) |
     "checkver.replace references nonexistent capture group \($ref | display)");
+def capture_word: "[A-Za-z][A-Za-z0-9]*";
+def check_checkver_capture_names:
+  [regex_captures[] | .name | strings] | unique as $names |
+  "[^\\x00-\\x7f]" as $non_ascii |
+  ($names | group_by(ascii_downcase)[] | select(length > 1) |
+    "checkver capture names collide case-insensitively: \(map(display) | join(", "))"
+  ),
+  # jq's ASCII folding does not cover Unicode capture names.
+  ($names[] | select(test($non_ascii)) as $name |
+    ($name | gsub("(?<meta>[][\\\\.^$*+?(){}|])"; "\\" + .meta)) as $literal |
+    $names[] | select(length == ($name | length) and ascii_downcase != ($name | ascii_downcase)) |
+    select(. > $name or (test($non_ascii) | not)) |
+    select(test("\\A\($literal)\\z"; "i")) |
+    "checkver capture names collide case-insensitively: \($name | display), \(display)"
+  ),
+  ($names[] | select(any(scan(capture_word);
+    startswith("i") or (. != ascii_upcase and (.[1:] | contains("I"))))) |
+    "checkver capture name is locale-sensitive under Turkish title casing: \(display)");
 def check_checkver:
   if has("checkver") then
     .homepage as $homepage |
@@ -422,11 +440,16 @@ def check_checkver:
         if any(["jsonpath", "jp", "regex", "re", "xpath"][]; . as $key | $check | has($key)) then
           ["jsonpath", "jp", "regex", "re", "xpath"][] as $key |
           select(has($key)) |
-          if (if $key == "regex" or $key == "re" then
-                (.replace | type == "string" and length > 0) as $replace |
-                .[$key] | is_regex and ($replace or has_capture)
-              elif $key == "xpath" then .[$key] | is_xpath
-              else .[$key] | is_jsonpath end) then empty
+          if $key == "regex" or $key == "re" then
+            (.replace | type == "string" and length > 0) as $replace |
+            .[$key] |
+            if is_regex then
+              check_checkver_capture_names,
+              (if $replace or has_capture then empty
+               else "checkver.\($key) must be a valid version extractor" end)
+            else "checkver.\($key) must be a valid version extractor" end
+          elif (if $key == "xpath" then .[$key] | is_xpath
+                else .[$key] | is_jsonpath end) then empty
           else "checkver.\($key) must be a valid version extractor" end
         else "checkver requires a version extractor" end),
       (if has("reverse") and (.reverse | type) != "boolean" then "checkver.reverse must be a boolean" else empty end),
@@ -443,15 +466,17 @@ def check_checkver:
         else "checkver github shorthand requires a GitHub repository homepage" end
       elif (is_regex | not) then
         "checkver string must be a non-empty regex or github shorthand"
-      elif (has_capture | not) then
-        "checkver regex must contain a capturing group"
-      else empty end
+      else
+        check_checkver_capture_names,
+        (if has_capture then empty else "checkver regex must contain a capturing group" end)
+      end
     else "checkver must be a string or object" end
   else empty end;
 
 def is_hash_regex_template:
   is_nonempty_str and
-  (gsub("\\$(?:sha256|sha512|sha1|md5|checksum|base64)(?![A-Za-z0-9_])"; "([0-9a-f]+)") |
+  (test("\\$(?:sha512|sha1|md5)(?![A-Za-z0-9_])") | not) and
+  (gsub("\\$(?:sha256|checksum|base64)(?![A-Za-z0-9_])"; "([0-9a-f]+)") |
    gsub("\\$(?:baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*|[1-9])(?![A-Za-z0-9_])"; "x") |
    is_regex and has_checksum_capture);
 def check_update_hash($where):
@@ -501,7 +526,7 @@ def update_samples:
   };
 def capture_title_case:
   # .NET treats underscores as word separators and preserves uppercase acronyms.
-  gsub("(?<word>[A-Za-z][A-Za-z0-9]*)";
+  gsub("(?<word>\(capture_word))";
     .word | if . == ascii_upcase then . else (.[0:1] | ascii_upcase) + (.[1:] | ascii_downcase) end);
 def update_capture_samples:
   (if type == "object" then .re // .regex

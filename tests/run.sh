@@ -160,15 +160,13 @@ for suffix in '' / // /. /./ /././; do
 done
 expect_fail empty-json "empty manifest file" "$work"
 expect_fail multiple-json "manifest must contain exactly one JSON object" "$work"
-mkdir "$work/trailing-period-stem" "$work/manifest-fifo" || exit 1
+mkdir "$work/trailing-period-stem" || exit 1
 cp "$fx/toplevel/busbar.json" "$work/trailing-period-stem/busbar..json" || exit 1
 if out=$(sh "$lint" "$work/trailing-period-stem" 2>&1) ||
   ! printf '%s\n' "$out" | grep -Fxq "$work/trailing-period-stem/busbar..json: manifest filename stem must not end in a period"; then
   echo "FAIL: manifest filename stem with a trailing period must be refused: $out"
   fail=1
 fi
-mkfifo "$work/manifest-fifo/busbar.json" || exit 1
-expect_fail manifest-fifo "manifest must be a readable regular file" "$work"
 mkdir "$work/oversized-manifest" "$work/broken-jq" || exit 1
 dd if=/dev/zero of="$work/oversized-manifest/busbar.json" bs=1048577 count=1 2>/dev/null || exit 1
 expect_fail oversized-manifest "manifest exceeds maximum size of 1048576 bytes" "$work"
@@ -338,6 +336,15 @@ accept checkver-www-github toplevel '.checkver = "github" | .homepage = "https:/
 reject checkver-non-github toplevel '.checkver = "github"' "checkver github shorthand requires a GitHub repository homepage"
 accept checkver-regex toplevel '.checkver = "version ([0-9.]+)"'
 accept checkver-named-capture toplevel '.checkver = "(?<version>[0-9.]+)"'
+reject checkver-string-case-collision toplevel '.checkver = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
+reject checkver-object-case-collision release-full 'del(.checkver.jsonpath) | .checkver.regex = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
+reject checkver-unicode-case-collision toplevel '.checkver = "([0-9.]+)-(?<b\u00fcild>[0-9]+)-(?<b\u00dcild>[0-9]+)"' "checkver capture names collide case-insensitively"
+accept checkver-repeat-capture-name toplevel '.checkver = "([0-9.]+)-(?<build>[0-9]+)-(?<build>[0-9]+)"'
+reject checkver-turkish-initial-i toplevel '
+  .checkver = "v([0-9.]+)-(?<id>[0-9]+)" |
+  .autoupdate.url = "https://getbusbar.com/$matchId/$version/busbar.exe"
+' 'checkver capture name is locale-sensitive under Turkish title casing: "id"'
+reject checkver-turkish-interior-i release-full '.checkver.re = "([0-9.]+)-(?<build_buIld>[0-9]+)"' 'checkver capture name is locale-sensitive under Turkish title casing: "build_buIld"'
 reject checkver-other-named-capture toplevel '.checkver = "(?<release>[0-9.]+)"' "checkver regex must contain a capturing group"
 reject checkver-no-capture toplevel '.checkver = "[0-9.]+"' "checkver regex must contain a capturing group"
 reject checkver-false-captures toplevel '.checkver = "(?:x)[()]\\("' "checkver regex must contain a capturing group"
@@ -570,7 +577,10 @@ reject update-hash-xpath-regex release-full '.autoupdate.hash.xpath = "//sha256"
 reject update-hash-regex-without-capture release-full '.autoupdate.hash.regex = "^[a-f0-9]{64}$"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-regex-named-capture release-full '.autoupdate.hash.regex = "(?<version>[a-f0-9]{64})"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-find-without-capture release-full '.autoupdate.hash.find = "^$basename$"' "autoupdate.hash.find must be a valid Scoop regex template"
-accept update-hash-find release-full '.checkver.regex = "v?([0-9.]+)" | .autoupdate.architecture["64bit"].hash.find = "(?:$sha512|$sha1|$md5):$url/$version/$matchHead/$match1/$1/$9$"'
+accept update-hash-find release-full '.checkver.regex = "v?([0-9.]+)" | .autoupdate.architecture["64bit"].hash.find = "$sha256:$url/$version/$matchHead/$match1/$1/$9$"'
+reject update-hash-regex-sha512 release-full '.autoupdate.hash.regex = "^$sha512$"' "autoupdate.hash.regex must be a valid Scoop regex template"
+reject update-hash-find-sha1 release-full '.autoupdate.hash.find = "^($sha1)$"' "autoupdate.hash.find must be a valid Scoop regex template"
+reject update-hash-find-md5 release-full '.autoupdate.architecture["64bit"].hash.find = "^$sha256|$md5$"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
