@@ -426,6 +426,7 @@ reject stable-points-to-prerelease-zip toplevel '.url = "https://getbusbar.com/d
 reject arm64-with-x86-binary release-full '.architecture.arm64 = {"url":"https://getbusbar.com/download/busbar/v1.6.0/busbar-x86-pc-windows-msvc.zip","hash":.architecture["64bit"].hash}' 'wrong-architecture download asset under architecture.arm64'
 reject x86-32bit-with-armv7-binary release-full '.architecture["32bit"] = {"url":"https://getbusbar.com/download/busbar/v1.6.0/busbar-armv7-pc-windows-msvc.zip","hash":.architecture["64bit"].hash}' 'wrong-architecture download asset under architecture.32bit'
 reject arch-url-override-inherits-root-hash toplevel '.architecture = {"arm64":{"url":"https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-pc-windows-msvc.zip"}}' 'missing hash under architecture.arm64: architecture url overrides root url and cannot inherit root hash'
+reject version-build-metadata-mismatch release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.1+build.2/busbar-x86_64-pc-windows-msvc.zip"' 'url under architecture.64bit references version "1.6.1" instead of manifest version "1.6.0"'
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||
