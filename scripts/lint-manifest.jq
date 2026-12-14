@@ -252,8 +252,6 @@ def regex_captures:
 def capture_count($groups; $names):
   ([$groups[] | select(.name == null)] | length) + ($names | length);
 def has_capture: regex_captures | any(.name == null or (.name | ascii_downcase) == "version");
-# .NET numbers unnamed groups before assigning numbers to named groups.
-def has_checksum_capture: regex_captures | any(.name == null);
 
 def xpath_name: "[\\p{L}_][\\p{L}\\p{M}\\p{N}_.\u00b7\u203f\u2040-]*";
 def xpath_qname: xpath_name + "(?::" + xpath_name + ")?";
@@ -473,12 +471,30 @@ def check_checkver:
     else "checkver must be a string or object" end
   else empty end;
 
+def has_sha256_capture:
+  "\\[(?:[0-9]-[0-9]|[a-f]-[a-f]|[A-F]-[A-F]|[0-9a-fA-F])+\\]\\{64\\}" as $hex |
+  # .NET numbers unnamed groups before named groups. Skip escaped tokens,
+  # character classes, and comments when locating the first unnamed group.
+  "\\\\.|\\[\\^?\\]?(?:\\\\.|[^\\\\\\]])*\\]|\\(\\?#[^)]*\\)" as $escaped |
+  "\\(\\?[imnsx-]*[nx][imnsx-]*[:)]" as $capture_options |
+  [scan("\\(\($hex)\\)|\($escaped)|\($capture_options)|\\((?!\\?)")] as $tokens |
+  ($tokens | any(test("\\A\($capture_options)\\z")) | not) and
+  ([$tokens[] | select(startswith("(") and (startswith("(?") | not))][0] //
+    "" | test("\\A\\(\($hex)\\)\\z"));
 def is_hash_regex_template:
   is_nonempty_str and
-  (test("\\$(?:sha512|sha1|md5)(?![A-Za-z0-9_])") | not) and
-  (gsub("\\$(?:sha256|checksum|base64)(?![A-Za-z0-9_])"; "([0-9a-f]+)") |
+  (test("\\$(?:sha512|sha1|md5|checksum|base64)") | not) and
+  (gsub("\\$sha256"; "([a-fA-F0-9]{64})") |
    gsub("\\$(?:baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*|[1-9])(?![A-Za-z0-9_])"; "x") |
-   is_regex and has_checksum_capture);
+   is_regex and has_sha256_capture);
+def effective_hash_mode:
+  # Scoop applies XPath and JSONPath before dispatching the configured mode.
+  # Treat a text selector without a configured mode as an extraction request.
+  if (.xpath | is_nonempty_str) then "xpath"
+  elif (.jsonpath | is_nonempty_str) or (.jp | is_nonempty_str) then "json"
+  elif (.mode | is_nonempty_str) then .mode
+  elif (.url | is_nonempty_str) or (.regex | is_nonempty_str) or (.find | is_nonempty_str) then "extract"
+  else "download" end;
 def check_update_hash($where):
   if type != "object" then "\($where) must be an object"
   else
@@ -486,18 +502,18 @@ def check_update_hash($where):
     (if conflicting_selectors then "\($where) cannot combine JSONPath and XPath" else empty end),
     (if (has("regex") or has("find")) and (has("jsonpath") or has("jp") or has("xpath")) then
       "\($where) cannot combine regex or find with JSONPath or XPath" else empty end),
-    (if has("url") and (.url | is_https_url | not) then "\($where).url must be an https:// URL" else empty end),
-    # Scoop's selector fields override the configured mode, with XPath taking precedence.
-    (if (.xpath | is_nonempty_str) then empty
-     elif (.jsonpath | is_nonempty_str) or (.jp | is_nonempty_str) then empty
-     elif .mode == "xpath" and (has("xpath") | not) then "\($where).mode xpath requires an xpath selector"
-     elif .mode == "json" and ((has("jsonpath") or has("jp")) | not) then
-       "\($where).mode json requires a jsonpath or jp selector"
+    (effective_hash_mode as $mode |
+     (if (has("url") or ($mode | IN("extract", "json", "xpath", "rdf"))) and (.url | is_https_url | not) then
+       "\($where).url must be an https:// URL"
      else empty end),
+     (if $mode == "xpath" and (has("xpath") | not) then "\($where).mode xpath requires an xpath selector"
+     elif $mode == "json" and ((has("jsonpath") or has("jp")) | not) then
+       "\($where).mode json requires a jsonpath or jp selector"
+     else empty end)),
     ((keys_unsorted[] | select(. == "mode" or . == "regex" or . == "find" or . == "jsonpath" or . == "jp" or . == "xpath")) as $key |
       if $key == "regex" or $key == "find" then
         if (.[$key] | is_hash_regex_template) then empty
-        else "\($where).\($key) must be a valid Scoop regex template" end
+        else "\($where).\($key) must be a valid Scoop regex template with a SHA-256 first capture ($sha256 or an explicit 64-hex capture)" end
       elif $key == "mode" then
         if (.mode | IN("extract", "json", "xpath", "rdf", "metalink", "fosshub", "sourceforge", "github", "download")) then empty
         else "\($where).mode must be a supported Scoop hash mode" end

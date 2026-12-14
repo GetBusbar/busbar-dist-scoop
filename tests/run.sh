@@ -552,6 +552,19 @@ reject invalid-update-hash release-full '.autoupdate.hash = []' "autoupdate.hash
 reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "autoupdate.hash.mode must be a supported Scoop hash mode"
 reject unknown-update-hash-mode release-full '.autoupdate.hash.mode = "extrat"' "autoupdate.hash.mode must be a supported Scoop hash mode"
 accept update-hash-mode release-full '.autoupdate.hash.mode = "download"'
+accept update-hash-download-without-url release-full '.autoupdate.hash = {mode: "download"}'
+accept update-hash-rdf release-full '.autoupdate.hash.mode = "rdf"'
+for mode in extract json xpath rdf; do
+  reject "update-hash-$mode-without-url" release-full ".autoupdate.hash = {mode: \"$mode\"}" \
+    "autoupdate.hash.url must be an https:// URL"
+done
+reject update-hash-jsonpath-without-url release-full 'del(.autoupdate.hash.url) | .autoupdate.hash.jsonpath = "$.sha256"' "autoupdate.hash.url must be an https:// URL"
+reject update-hash-jp-without-url release-full '.autoupdate.hash = {mode: "download", jp: "$.sha256"}' "autoupdate.hash.url must be an https:// URL"
+reject update-hash-xpath-without-url release-full '.autoupdate.hash = {xpath: "//sha256"}' "autoupdate.hash.url must be an https:// URL"
+reject update-hash-regex-without-url release-full '.autoupdate.hash = {regex: "^$sha256$"}' "autoupdate.hash.url must be an https:// URL"
+reject update-hash-find-without-url release-full '.autoupdate.hash = {find: "^$sha256$"}' "autoupdate.hash.url must be an https:// URL"
+reject update-hash-jsonpath-null-url release-full '.autoupdate.hash = {jsonpath: "$.sha256", url: null}' "autoupdate.hash.url must be an https:// URL"
+reject update-hash-rdf-empty-url release-full '.autoupdate.hash = {mode: "rdf", url: ""}' "autoupdate.hash.url must be an https:// URL"
 reject update-hash-mode-missing-xpath release-full '.autoupdate.hash.mode = "xpath"' "autoupdate.hash.mode xpath requires an xpath selector"
 reject update-hash-mode-empty-xpath release-full '.autoupdate.hash |= . + {mode: "xpath", xpath: ""}' "autoupdate.hash.xpath must be a valid XPath node selection"
 reject update-hash-mode-missing-jsonpath release-full '.autoupdate.architecture["64bit"].hash = {mode: "json"}' "autoupdate.architecture.64bit.hash.mode json requires a jsonpath or jp selector"
@@ -571,13 +584,18 @@ reject update-architecture-hash-with-root-hash release-full '
 reject update-hash-conflicting-selectors release-full '.autoupdate.hash.jp = "$.sha256" | .autoupdate.hash.xpath = "//sha256"' "autoupdate.hash cannot combine JSONPath and XPath"
 reject invalid-update-hash-xpath release-full '.autoupdate.hash.xpath = "string(//sha256)"' "autoupdate.hash.xpath must be a valid XPath node selection"
 accept update-hash-regex release-full '.autoupdate.hash.regex = "^$sha256\\s+\\*?$basename$"'
+accept update-hash-explicit-sha256 release-full '.autoupdate.hash.regex = "^(?<prefix>SHA256:)\\s*([A-Fa-f0-9]{64})$"'
 reject update-hash-jsonpath-regex release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.regex = "^([a-f0-9]{64})$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
 reject update-hash-jsonpath-find release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.find = "^$sha256$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
 reject update-hash-xpath-regex release-full '.autoupdate.hash.xpath = "//sha256" | .autoupdate.hash.regex = "^$sha256$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
 reject update-hash-regex-without-capture release-full '.autoupdate.hash.regex = "^[a-f0-9]{64}$"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-regex-named-capture release-full '.autoupdate.hash.regex = "(?<version>[a-f0-9]{64})"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-find-without-capture release-full '.autoupdate.hash.find = "^$basename$"' "autoupdate.hash.find must be a valid Scoop regex template"
-accept update-hash-find release-full '.checkver.regex = "v?([0-9.]+)" | .autoupdate.architecture["64bit"].hash.find = "$sha256:$url/$version/$matchHead/$match1/$1/$9$"'
+accept update-hash-find release-full '.checkver.regex = "v?([0-9.]+)" | .autoupdate.architecture["64bit"].hash = {url: .autoupdate.hash.url, find: "$sha256:$url/$version/$matchHead/$matchTail/$match1/$1/$9$"}'
+reject update-hash-regex-checksum release-full '.autoupdate.hash.regex = "^$checksum\\s+$basename$"' 'autoupdate.hash.regex must be a valid Scoop regex template with a SHA-256 first capture'
+reject update-hash-find-base64 release-full '.autoupdate.hash.find = "^$base64$"' 'autoupdate.hash.find must be a valid Scoop regex template with a SHA-256 first capture'
+reject update-hash-regex-wrong-first-capture release-full '.autoupdate.hash.regex = "^([a-f0-9]{40}):$sha256$"' 'autoupdate.hash.regex must be a valid Scoop regex template with a SHA-256 first capture'
+reject update-hash-regex-unbounded-capture release-full '.autoupdate.hash.regex = "^([a-f0-9]+)$"' 'autoupdate.hash.regex must be a valid Scoop regex template with a SHA-256 first capture'
 reject update-hash-regex-sha512 release-full '.autoupdate.hash.regex = "^$sha512$"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-find-sha1 release-full '.autoupdate.hash.find = "^($sha1)$"' "autoupdate.hash.find must be a valid Scoop regex template"
 reject update-hash-find-md5 release-full '.autoupdate.architecture["64bit"].hash.find = "^$sha256|$md5$"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
@@ -703,6 +721,68 @@ if ! out=$(sh "$policy" "$work/quoted-flow-value.yml" 2>&1); then
   echo "FAIL: CI policy must accept quoted flow values containing policy keywords: $out"
   fail=1
 fi
+cat "$ci/allowed-tags.yml" > "$work/multiline-quoted-script.yml" || exit 1
+cat >> "$work/multiline-quoted-script.yml" <<'EOF_YAML' || exit 1
+
+audit-example:
+  script:
+    - 'echo
+    timeout: 1h
+      it''s still inside the scalar
+      tags: [native]
+      rules: { retry: 2 }' # end of command
+    - "echo \"hello\" \\
+      # still inside the scalar
+      escaped newline \
+      timeout: 1h
+      tags: [native]
+      rules: { retry: 2 }"  # end of command
+    - |
+      echo 'literal block scalar
+      timeout: 1h
+  timeout: 3h
+  tags: [busbar]
+EOF_YAML
+if ! out=$(sh "$policy" "$work/multiline-quoted-script.yml" 2>&1); then
+  echo "FAIL: CI policy must accept multiline quoted script items: $out"
+  fail=1
+fi
+policy_job quote-then-real-timeout "timeout must be written in hours and be at least 3h" <<'EOF_YAML'
+  script:
+    - 'echo
+      timeout: 3h' # end of command
+  timeout: 1h
+  tags: [busbar]
+EOF_YAML
+policy_job quoted-lookalike-tags "job must declare an explicit non-empty tags list" <<'EOF_YAML'
+  timeout: 3h
+  script:
+    - "echo
+      tags: [busbar]"
+EOF_YAML
+policy_job unterminated-quote-before-field "unterminated multiline quoted YAML scalar" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  script:
+    - 'echo
+      timeout: 1h
+  retry: 0
+EOF_YAML
+policy_job unterminated-quote-at-eof "unterminated multiline quoted YAML scalar" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  script:
+    - "echo
+      rules: { retry: 2 }
+EOF_YAML
+policy_job malformed-quote-ending "unexpected content after multiline quoted YAML scalar" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  script:
+    - 'echo
+      timeout: 1h
+  'retry': 2
+EOF_YAML
 policy_job flow-policy-key "CI policy fields must use block mappings" <<'EOF_YAML'
   timeout: 3h
   tags: [busbar]
