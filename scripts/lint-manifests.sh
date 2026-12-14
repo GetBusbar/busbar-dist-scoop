@@ -19,7 +19,14 @@ if [ "$#" -gt 1 ]; then
   echo "FAIL: expected at most one bucket directory argument" >&2
   exit 1
 fi
-dir=${1:-bucket}
+if [ "$#" -eq 0 ]; then
+  dir=bucket
+elif [ -z "$1" ]; then
+  echo "FAIL: bucket directory argument must not be empty" >&2
+  exit 1
+else
+  dir=$1
+fi
 origin=$(pwd -P) || exit 1
 resolve_tool() {
   tool=$(command -v "$1") || return 1
@@ -104,10 +111,10 @@ case $scripts_dir in
   /*) ;;
   *) scripts_dir="$origin/$scripts_dir" ;;
 esac
-snapshot_dir=$(mktemp -d) || exit 1
-trap 'rm -rf "$snapshot_dir"' 0
+snapshot_dir=
 child=
 cancelled=0
+trap 'if [ -n "$snapshot_dir" ]; then rm -rf "$snapshot_dir"; fi' 0
 cancel_validation() {
   cancelled=1
   if [ -n "$child" ]; then
@@ -120,6 +127,10 @@ cancel_validation() {
   fi
 }
 trap cancel_validation HUP INT TERM
+snapshot_dir=$(mktemp -d) || exit 1
+if [ "$cancelled" -ne 0 ]; then
+  exit 1
+fi
 case $snapshot_dir in
   /*) ;;
   *) snapshot_dir="$origin/$snapshot_dir" ;;

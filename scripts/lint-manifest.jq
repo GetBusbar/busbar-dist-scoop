@@ -380,7 +380,7 @@ def xpath_arity:
     floor: [1, 1], ceiling: [1, 1], round: [1, 1]
   }[.];
 def xpath_expr:
-  def nodes: {rest: ., nodes: true, unsupported_node: false};
+  def nodes($depth): {rest: ., nodes: true, unsupported_node: false, min_depth: $depth};
   def predicates:
     if .[0] == "[" then
       .[1:] | xpath_expr | .rest | xpath_take("]") | predicates
@@ -392,26 +392,48 @@ def xpath_expr:
       else .[2:] | xpath_take(")") end
     elif .[0] == "*" or (.[0] // "" | test("\\A(?:\(xpath_qname)|\(xpath_name):\\*)\\z")) then .[1:]
     else error("expected XPath node test") end;
-  def step:
-    if .[0] == "." or .[0] == ".." then .[1:] | nodes
+  def step($prev_depth; $prev_unsupported):
+    if .[0] == "." then
+      .[1:] | nodes($prev_depth) | .unsupported_node = $prev_unsupported
+    elif .[0] == ".." then
+      .[1:] | nodes(if $prev_depth > 0 then $prev_depth - 1 else 0 end)
     else
-      (if .[0] == "@" then .[1:]
+      (if .[0] == "@" then {axis: "attribute", rest: .[1:]}
        elif .[1] == "::" then
          if .[0] | IN("ancestor", "ancestor-or-self", "attribute", "child", "descendant",
                       "descendant-or-self", "following", "following-sibling", "namespace",
                       "parent", "preceding", "preceding-sibling", "self")
-         then .[2:] else error("unknown XPath axis") end
-       else . end) |
+         then {axis: .[0], rest: .[2:]} else error("unknown XPath axis") end
+       else {axis: "child", rest: .} end) as $step |
+      $step.axis as $axis |
+      $step.rest |
       (.[1] == "(" and (.[0] | IN("text", "comment", "processing-instruction"))) as $unsupported_node |
-      node_test | predicates | nodes | .unsupported_node = $unsupported_node
+      (.[1] == "(" and .[0] == "node") as $any_node |
+      (($axis == "self" or $axis == "descendant-or-self") and $any_node) as $preserves_node |
+      (if $axis == "self" then
+         if $any_node then $prev_depth else (if $prev_depth > 1 then $prev_depth else 1 end) end
+       elif $axis == "parent" then
+         if $any_node then (if $prev_depth > 0 then $prev_depth - 1 else 0 end)
+         else (if $prev_depth > 2 then $prev_depth - 1 else 1 end) end
+       elif $axis == "ancestor" or $axis == "ancestor-or-self" then
+         if $any_node then 0 else 1 end
+       elif $axis == "descendant-or-self" then
+         if $any_node then $prev_depth else (if $prev_depth > 1 then $prev_depth else 1 end) end
+       elif $axis == "child" or $axis == "descendant" then
+         $prev_depth + 1
+       elif $axis == "attribute" then
+         (if $prev_depth < 1 then 1 else $prev_depth end) + 1
+       else
+         1
+       end) as $next_depth |
+      node_test | predicates | nodes($next_depth) |
+      .unsupported_node = (if $preserves_node then $prev_unsupported else $unsupported_node end)
     end;
-  def is_self_step:
-    .[0] == "." or (.[0] == "self" and .[1] == "::" and .[2] == "node" and .[3] == "(");
   def path_tail:
     if .rest[0] == "/" or .rest[0] == "//" then
-      .unsupported_node as $previous_unsupported |
-      .rest[1:] | is_self_step as $is_self | step |
-      if $is_self then .unsupported_node = $previous_unsupported else . end | path_tail
+      .min_depth as $prev_depth |
+      .unsupported_node as $prev_unsupported |
+      .rest[1:] | step($prev_depth; $prev_unsupported) | path_tail
     else . end;
   def args($types):
     xpath_expr | ($types + [.nodes]) as $arg_types |
@@ -421,13 +443,10 @@ def xpath_expr:
   def filter_tail:
     if .nodes then .rest |= predicates | path_tail else . end;
   def operand:
-    def document_dot:
-      is_self_step as $is_self | step |
-      if $is_self then .unsupported_node = true else . end | path_tail;
     if .[0] == "/" then
       .[1:] | if .[0] | IN(null, ")", "]", ",", "|", "=", "!=", "<", ">", "<=", ">=", "+", "-")
-              then nodes | .unsupported_node = true else document_dot end
-    elif .[0] == "//" then .[1:] | step | path_tail
+              then nodes(0) else step(0; false) | path_tail end
+    elif .[0] == "//" then .[1:] | step(0; false) | path_tail
     elif .[0] == "(" then .[1:] | xpath_expr | .rest |= xpath_take(")") | filter_tail
     elif (.[0] // "" | test("\\A(?:['\"0-9]|\\.[0-9])")) then
       .[1:] | scalar
@@ -438,15 +457,19 @@ def xpath_expr:
       (.types | length) as $count |
       if $arity != null and $count >= $arity[0] and ($arity[1] == null or $count <= $arity[1]) and
         (($function | IN("count", "sum", "local-name", "namespace-uri", "name") | not) or all(.types[]; .)) then
-        {rest: (.rest | xpath_take(")")), nodes: ($function == "id")} | filter_tail
+        {rest: (.rest | xpath_take(")")), nodes: ($function == "id"), unsupported_node: false, min_depth: 1} | filter_tail
       else error("invalid XPath function or arguments") end
-    else document_dot end;
+    else step(0; false) | path_tail end;
   def union_tail:
     if .rest[0] == "|" then
       .nodes as $left_nodes |
       .unsupported_node as $left_unsupported |
+      .min_depth as $left_depth |
       .rest[1:] | operand |
-      if $left_nodes and .nodes then .unsupported_node = ($left_unsupported or .unsupported_node) | union_tail
+      if $left_nodes and .nodes then
+        .unsupported_node = ($left_unsupported or .unsupported_node) |
+        .min_depth = ([$left_depth, .min_depth] | min) |
+        union_tail
       else error("XPath union requires node-sets") end
     else . end;
   def union_expr: operand | union_tail;
@@ -459,7 +482,7 @@ def xpath_expr:
   unary_expr | binary_tail;
 def is_xpath:
   is_nonempty_str and (test("[[:cntrl:]]") | not) and
-  (try (xpath_tokens | xpath_expr | .nodes and (.unsupported_node | not) and (.rest | length == 0)) catch false);
+  (try (xpath_tokens | xpath_expr | .nodes and (.unsupported_node | not) and (.min_depth > 0) and (.rest | length == 0)) catch false);
 
 def jsonpath_int64:
   (if startswith("-") then "9223372036854775808" else "9223372036854775807" end) as $limit |
@@ -923,7 +946,10 @@ def check_manifest:
   (if has("architecture") then
      check_architecture,
      (select(.architecture | objects | has("32bit") and has("64bit") and has("arm64") | not) |
-       check_download_contents(.url; .bin; .extract_dir; " (top-level defaults)"))
+       check_download_contents(.url; .bin; .extract_dir; " (top-level defaults)"),
+       (if (.url != null or .hash != null) and (has("bin") | not) then
+          "missing bin (top-level defaults)"
+        else empty end))
    else
      check_url_hash_pair(.; " (top level, no architecture block)"; .version),
      check_download_contents(.url; .bin; .extract_dir; " (top level, no architecture block)"),
