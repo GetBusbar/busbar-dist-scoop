@@ -308,9 +308,21 @@ def check_bin($val; $where):
   end;
 def bin_targets:
   download_urls | if type == "array" then .[0] else . end | strings;
+def decode_percent:
+  gsub("(?<bytes>%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3})|%[89a-f][0-9a-f]";
+    if .bytes == null then "\ufffd"
+    else
+      [.bytes | ascii_downcase | scan("[0-9a-f]") | . as $digit | "0123456789abcdef" | index($digit)] as $hex |
+      [$hex | range(0; length; 2) as $i | .[$i] * 16 + .[$i + 1]] as $bytes |
+      (reduce $bytes[1:][] as $byte
+        ($bytes[0] % ([256, 128, 32, 16, 8][$bytes | length]); . * 64 + ($byte % 64))) |
+      if . < [0, 0, 128, 2048, 65536][$bytes | length] or
+         . > 1114111 or (. >= 55296 and . <= 57343) then "\ufffd"
+      else [.] | implode end
+    end; "i");
 def url_embedded_versions($ver):
   ($ver | split("+")[0]) as $want_base |
-  (split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0))) as $segs |
+  (split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0) | decode_percent)) as $segs |
   [
     # Directory segments: exact tag/version segment like /v1.6.0/, /1.6.0-rc.1/, or /v1.6.0+build.1/.
     ($segs[:-1][] |
@@ -751,18 +763,7 @@ def expand_update_template($sample):
     (.; split("$" + $key) | join($sample[$key]));
 def decode_hash_basename:
   # Scoop applies HttpUtility.UrlDecode to the remote filename.
-  gsub("\\+"; " ") |
-  gsub("(?<bytes>%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3})|%[89a-f][0-9a-f]";
-    if .bytes == null then "\ufffd"
-    else
-      [.bytes | ascii_downcase | scan("[0-9a-f]") | . as $digit | "0123456789abcdef" | index($digit)] as $hex |
-      [$hex | range(0; length; 2) as $i | .[$i] * 16 + .[$i + 1]] as $bytes |
-      (reduce $bytes[1:][] as $byte
-        ($bytes[0] % ([256, 128, 32, 16, 8][$bytes | length]); . * 64 + ($byte % 64))) |
-      if . < [0, 0, 128, 2048, 65536][$bytes | length] or
-         . > 1114111 or (. >= 55296 and . <= 57343) then "\ufffd"
-      else [.] | implode end
-    end; "i");
+  gsub("\\+"; " ") | decode_percent;
 def hash_url_substitutions:
   . as $url |
   (split("#")[0]) as $origin |
