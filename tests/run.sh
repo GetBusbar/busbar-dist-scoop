@@ -157,6 +157,17 @@ expect_fail oversized-manifest "manifest exceeds maximum size of 1048576 bytes" 
 mkdir "$work/nul-manifest" || exit 1
 printf '{"valid":true}\000bad' > "$work/nul-manifest/busbar.json" || exit 1
 expect_fail nul-manifest "manifest contains NUL byte" "$work"
+for encoding in invalid-utf8 valid-replacement-character; do
+  fixture "$encoding" toplevel '.description = "BYTE"'
+  case $encoding in
+    invalid-utf8) byte=$(printf '\377') ;;
+    valid-replacement-character) byte=$(printf '\357\277\275') ;;
+  esac
+  LC_ALL=C sed "s/BYTE/$byte/" "$work/$encoding/busbar.json" > "$work/encoded.json" &&
+    mv "$work/encoded.json" "$work/$encoding/busbar.json" || exit 1
+done
+expect_fail invalid-utf8 "manifest contains invalid UTF-8" "$work"
+expect_pass valid-replacement-character "$work"
 fixture snapshot-manifest toplevel '.'
 mkdir "$work/snapshot-bin" || exit 1
 cat > "$work/snapshot-bin/wc" <<'EOF_WC'
@@ -439,7 +450,31 @@ reject expanded-autoupdate-reserved-filename toplevel '
 reject root-autoupdate-bin-mismatch toplevel '.autoupdate.url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate"
 reject arch-autoupdate-bin-mismatch release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
 reject inherited-autoupdate-bin-mismatch toplevel '.architecture = {"64bit":{"bin":"busbar.exe"}} | del(.bin) | .autoupdate.url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
-accept expanded-autoupdate-bin toplevel '.bin = "busbar-1.exe" | .autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe"'
+reject autoupdate-major-rollover toplevel '.bin = "busbar-1.exe" | .autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe"' "bin target does not match a download destination filename under autoupdate"
+accept autoupdate-major-directory toplevel '.autoupdate.url = "https://getbusbar.com/v$majorVersion/$version/busbar.exe"'
+reject autoupdate-build-filename toplevel '.autoupdate.url = "https://getbusbar.com/$version/setup.exe#/busbar$buildVersion.exe"' "direct download destination filename under autoupdate must be invariant"
+accept autoupdate-fixed-rename toplevel '.autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe#/busbar.exe"'
+reject autoupdate-drops-mixed-direct-bin toplevel '
+  .url = [.url, "https://getbusbar.com/1.6.0/busbar.exe"] | .hash = [.hash, .hash] |
+  .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]
+' "bin target does not match a download destination filename under autoupdate"
+reject autoupdate-jsonpath-match toplevel '
+  .checkver = {url: "https://getbusbar.com/latest.json", jsonpath: "$.version"} |
+  .bin = "busbar-1.exe" |
+  .autoupdate.url = "https://getbusbar.com/$version/busbar-$matchBuild.exe"
+' 'unresolved autoupdate placeholder $matchBuild'
+accept autoupdate-named-match toplevel '
+  .checkver = "v([0-9.]+)-(?<Build>[0-9]+)" |
+  .autoupdate.url = "https://getbusbar.com/$matchHead/$matchTail/$match1/$match2/$matchBuild/$version/busbar.exe"
+'
+accept autoupdate-quoted-named-match toplevel '
+  .checkver = {url: "https://getbusbar.com/latest.json", re: "v([0-9.]+)-(?\u0027Build\u0027[0-9]+)"} |
+  .autoupdate.url = "https://getbusbar.com/$matchBuild/$version/busbar.exe"
+'
+reject autoupdate-missing-numbered-match toplevel '
+  .checkver = {url: "https://getbusbar.com/latest.json", re: "v([0-9.]+)", regex: "([0-9.]+)-([0-9]+)"} |
+  .autoupdate.url = "https://getbusbar.com/$match2/$version/busbar.exe"
+' 'unresolved autoupdate placeholder $match2'
 reject arch-autoupdate-extract-with-plain-download release-full '.extract_dir = "payload" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar.exe"' "extract_dir has more entries than extractable downloads under autoupdate.architecture.64bit"
 reject arch-autoupdate-count release-full '.autoupdate.architecture["64bit"].url |= [., "https://getbusbar.com/$version/README.txt"]' "autoupdate url count does not match manifest url count under autoupdate.architecture.64bit"
 accept arch-autoupdate-singleton release-full '.autoupdate.architecture["64bit"].url |= [.]'
@@ -488,7 +523,7 @@ reject update-hash-xpath-regex release-full '.autoupdate.hash.xpath = "//sha256"
 reject update-hash-regex-without-capture release-full '.autoupdate.hash.regex = "^[a-f0-9]{64}$"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-regex-named-capture release-full '.autoupdate.hash.regex = "(?<version>[a-f0-9]{64})"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-find-without-capture release-full '.autoupdate.hash.find = "^$basename$"' "autoupdate.hash.find must be a valid Scoop regex template"
-accept update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "(?:$sha512|$sha1|$md5):$url/$version/$matchHead/$match1/$1/$9$"'
+accept update-hash-find release-full '.checkver.regex = "v?([0-9.]+)" | .autoupdate.architecture["64bit"].hash.find = "(?:$sha512|$sha1|$md5):$url/$version/$matchHead/$match1/$1/$9$"'
 reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
@@ -826,6 +861,12 @@ EOF_YAML
 policy_job block-tags "unprotected runner tag nix" <<'EOF_YAML'
   tags:
     - "nix"
+EOF_YAML
+policy_job multiline-block-tag "multiline block-form runner tags are unsupported" <<'EOF_YAML'
+  timeout: 3h
+  tags:
+    - build-farm
+      east
 EOF_YAML
 policy_job anchored-tags "unprotected runner tag linux" <<'EOF_YAML'
   tags: &runners ['linux']
