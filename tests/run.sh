@@ -419,6 +419,7 @@ reject autoupdate-version-only-in-fragment release-full '.autoupdate.architectur
 reject thumbv7a-under-64bit release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-thumbv7a-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-thumbv7a-pc-windows-msvc.zip"' "wrong-architecture download asset"
 reject checkver-pcre-verb toplevel '.checkver = "(*FAIL)|v([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
 reject bin-array-empty-string toplevel '.bin = ["busbar.exe", ""]' "unsafe path in bin:"
+reject version-only-bump release-full '.version = "1.7.0"' 'url under architecture.64bit references version "1.6.0" instead of manifest version "1.7.0"'
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||
