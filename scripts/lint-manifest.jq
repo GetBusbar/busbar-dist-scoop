@@ -253,16 +253,17 @@ def is_non_windows_download:
   [url_source_filename, download_filename] | any(
     test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z")
   );
+def is_approved_busbar_download_url:
+  test("\\Ahttps://(?:getbusbar\\.com(?::[0-9]+)?/|github\\.com/GetBusbar/)"; "i");
 def is_wrong_arch_download($where):
   [url_source_filename, download_filename] | any(
-    if ($where | test("64bit")) then
-      test("(?i)(?:^|[-_.])(?:aarch64|arm64|i[36]86|x86(?![_-]?64))(?:[-_.]|$)")
-    elif ($where | test("arm64")) then
-      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[36]86)(?:[-_.]|$)")
+    if ($where | test("arm64")) then
+      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[3-6]86)(?:[-_.]|$)")
     elif ($where | test("32bit")) then
       test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|aarch64|arm64)(?:[-_.]|$)")
     else
-      false
+      # 64bit and top-level/root downloads must not target ARM64 or 32-bit x86.
+      test("(?i)(?:^|[-_.])(?:aarch64|arm64|i[3-6]86|x86(?![_-]?64))(?:[-_.]|$)")
     end
   );
 def check_bin_shims($names; $where):
@@ -310,6 +311,14 @@ def check_download_contents($url; $bin; $extract_dir; $where):
     "non-Windows download asset\($where): \(. | display)"),
   ($urls[] | select(is_wrong_arch_download($where)) |
     "wrong-architecture download asset\($where): \(. | display)"),
+  (if ($where | contains("autoupdate") | not) then
+    ($urls[] | select(has_unresolved_placeholder) |
+      "url\($where) contains an unexpanded placeholder: \(. | display)")
+   else empty end),
+  (if ($where | contains("autoupdate") | not) and (($file | split("/") | last) == "busbar.json") then
+    ($urls[] | select(is_approved_busbar_download_url | not) |
+      "url\($where) must use an approved Busbar download host (getbusbar.com or github.com/GetBusbar): \(. | display)")
+   else empty end),
   [$urls[] | download_filename] as $filenames |
   ([$filenames[] | select(extractable_filename)] | length) as $extractable |
   (if $extractable == 0 then
