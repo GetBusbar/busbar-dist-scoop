@@ -247,7 +247,7 @@ def is_regex:
 def regex_captures:
   # The empty alternative lets jq report the compiled capture slots without sample input.
   ("|" + .) as $pattern | "" | match($pattern).captures;
-def has_capture: regex_captures | any(.name == null or .name == "version");
+def has_capture: regex_captures | any(.name == null or (.name | ascii_downcase) == "version");
 # .NET numbers unnamed groups before assigning numbers to named groups.
 def has_checksum_capture: regex_captures | any(.name == null);
 
@@ -393,16 +393,19 @@ def is_jsonpath:
 
 def conflicting_selectors: has("xpath") and (has("jsonpath") or has("jp"));
 def check_replace_references($pattern; $replacement):
-  select($pattern | is_regex) |
-  ($pattern | regex_captures) as $groups |
-  ([$groups[] | .name | strings] | unique) as $names |
-  (([$groups[] | select(.name == null)] | length) + ($names | length)) as $numbered |
-  $replacement |
-  scan("\\$\\$|\\$(?<number>[0-9]+)|\\$\\{(?<braced>\\w+)\\}") |
-  (.[0] // .[1]) | strings | . as $ref |
-  select(if test("\\A[0-9]+\\z") then tonumber > $numbered
-         else $names | index($ref) == null end) |
-  "checkver.replace references nonexistent capture group \($ref | display)";
+  "\\$(?:(?<dollar>\\$)|(?<number>[0-9]+)|\\{(?<braced>\\w+)\\}|[&`'+_])" as $substitution |
+  ($replacement | gsub($substitution; .dollar // "") |
+    select(test("[^A-Za-z0-9._+-]")) |
+    "checkver.replace contains literal characters outside Scoop's version alphabet"),
+  (select($pattern | is_regex) |
+    ($pattern | regex_captures) as $groups |
+    ([$groups[] | .name | strings] | unique) as $names |
+    (([$groups[] | select(.name == null)] | length) + ($names | length)) as $numbered |
+    $replacement | scan($substitution) |
+    (.[1] // .[2]) | strings | . as $ref |
+    select(if test("\\A[0-9]+\\z") then tonumber > $numbered
+           else $names | index($ref) == null end) |
+    "checkver.replace references nonexistent capture group \($ref | display)");
 def check_checkver:
   if has("checkver") then
     .homepage as $homepage |
@@ -455,6 +458,13 @@ def check_update_hash($where):
     (if (has("regex") or has("find")) and (has("jsonpath") or has("jp") or has("xpath")) then
       "\($where) cannot combine regex or find with JSONPath or XPath" else empty end),
     (if has("url") and (.url | is_https_url | not) then "\($where).url must be an https:// URL" else empty end),
+    # Scoop's selector fields override the configured mode, with XPath taking precedence.
+    (if (.xpath | is_nonempty_str) then empty
+     elif (.jsonpath | is_nonempty_str) or (.jp | is_nonempty_str) then empty
+     elif .mode == "xpath" and (has("xpath") | not) then "\($where).mode xpath requires an xpath selector"
+     elif .mode == "json" and ((has("jsonpath") or has("jp")) | not) then
+       "\($where).mode json requires a jsonpath or jp selector"
+     else empty end),
     ((keys_unsorted[] | select(. == "mode" or . == "regex" or . == "find" or . == "jsonpath" or . == "jp" or . == "xpath")) as $key |
       if $key == "regex" or $key == "find" then
         if (.[$key] | is_hash_regex_template) then empty
@@ -482,8 +492,10 @@ def expand_update_template($sample):
 def check_update_downloads($url; $bin; $extract_dir; $where):
   [$url | download_urls] as $urls |
   select(all($urls[]; is_https_url)) |
-  [update_samples as $sample | $urls | map(expand_update_template($sample)) |
-    check_download_contents(.; $bin; $extract_dir; " under \($where)")] | unique[];
+  " under \($where)" as $scope |
+  [update_samples as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
+    check_url($expanded; $scope),
+    check_download_contents($expanded; $bin; $extract_dir; $scope)] | unique[];
 def check_update_fields($where; $target; $root; $root_update):
   ($target.url) as $manifest_url |
   (if has("url") then
