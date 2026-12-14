@@ -45,6 +45,9 @@ LC_ALL=C awk '
         flow_key_start[flow_depth] = 0
         if (flow_map[flow_depth] && substr(s, i) ~ /^([!&]|\?([[:space:],{}\[\]]|$))/)
           report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
+        if (flow_map[flow_depth] &&
+            substr(s, i) ~ /^((timeout|tags|retry)[[:space:]]*:([[:space:],{}\[\]]|$)|("(timeout|tags|retry)"|\047(timeout|tags|retry)\047)[[:space:]]*:)/)
+          flow_policy_key = 1
         if (!approved_suffix &&
             substr(s, i) ~ /^(BUSBAR_POOL_SUFFIX[[:space:]]*:([[:space:],{}\[\]]|$)|("BUSBAR_POOL_SUFFIX"|\047BUSBAR_POOL_SUFFIX\047)[[:space:]]*:)/)
           report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
@@ -283,14 +286,22 @@ LC_ALL=C awk '
     if (s == "") next
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
+    continuing_flow = flow_depth
     inside_flow = anchor_flow || flow_depth
     if (!anchor_flow && indent <= anchor_quote_indent) anchor_quote = ""
     anchors = count_anchors($0)
     approved_suffix = rules && rule == 2 && indent > rule_indent &&
                       s ~ /^variables:[[:space:]]+\{[[:space:]]*BUSBAR_POOL_SUFFIX:[[:space:]]*"-protected"[[:space:]]*\}$/
-    if (flow_depth) check_flow_keys(s)
-    else if (match(s, /^(-[[:space:]]+)?(("([^"\\]|\\.)*"|\047[^\047]*\047|[^: "\047]+)[[:space:]]*:[[:space:]]*([&!][^[:space:]]+[[:space:]]+)?)?[{\[]/))
-      check_flow_keys(substr(s, RLENGTH))
+    flow_policy_key = 0
+    if (flow_depth) {
+      check_flow_keys(s)
+      if (flow_policy_mapping && flow_policy_key)
+        report(NR, "CI policy fields must use block mappings")
+    } else {
+      flow_policy_mapping = 0
+      if (match(s, /^(-[[:space:]]+)?(("([^"\\]|\\.)*"|\047[^\047]*\047|[^: "\047]+)[[:space:]]*:[[:space:]]*([&!][^[:space:]]+[[:space:]]+)?)?[{\[]/))
+        check_flow_keys(substr(s, RLENGTH))
+    }
     if (s ~ /^(-[[:space:]]+)?\?([[:space:]:]|$)/)
       report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
 
@@ -366,6 +377,7 @@ LC_ALL=C awk '
       }
       finish_list()
     }
+    if (continuing_flow) next
 
     if (!indent) {
       finish_job()
@@ -474,10 +486,12 @@ LC_ALL=C awk '
     variable_mapping = key == "variables" && (value == "" || value ~ /^\{/)
     if (variable_mapping && !in_variables)
       variables_indent = indent + length(s) - length(field)
-    if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
-        (!in_variables && !variable_mapping &&
-         value ~ /(^|[,{[:space:]])["\047]?(timeout|tags|retry)["\047]?[[:space:]]*:/)))
-      report(NR, "CI policy fields must use block mappings")
+    if (!inside_flow) {
+      flow_policy_mapping = (value ~ /^\{/ && !in_variables && !variable_mapping)
+      if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
+          (flow_policy_mapping && flow_policy_key)))
+        report(NR, "CI policy fields must use block mappings")
+    }
     if (retry_line) {
       if (!retry_field_indent) retry_field_indent = indent
       if (indent != retry_field_indent || field != s) {

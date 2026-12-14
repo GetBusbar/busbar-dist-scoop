@@ -90,7 +90,7 @@ expect_fail extract-dir-traversal "unsafe path in extract_dir"
 expect_fail extract-dir-abs "unsafe path in extract_dir"
 
 # An empty bucket passes, but says so instead of passing silently.
-out=$(sh "$lint" "$fx/empty" 2>&1) && case $out in *"no manifests"*) echo "ok: empty bucket announced" ;; *) echo "FAIL: empty bucket passed silently"; fail=1 ;; esac || { echo "FAIL: empty bucket refused: $out"; fail=1; }
+out=$(REQUIRE_MANIFESTS=0 sh "$lint" "$fx/empty" 2>&1) && case $out in *"no manifests"*) echo "ok: empty bucket announced" ;; *) echo "FAIL: empty bucket passed silently"; fail=1 ;; esac || { echo "FAIL: empty bucket refused: $out"; fail=1; }
 
 work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' 0
@@ -120,6 +120,11 @@ fresh_cache_url='.url = "https://getbusbar.com/busbar.exe?x=.\ud83d\ude00" + '
 accept max-fresh-cache-filename toplevel "$fresh_cache_url"'("%" * 223)'
 reject oversized-fresh-cache-filename toplevel "$fresh_cache_url"'("%" * 224)' "Scoop fresh temporary cache filename exceeds 255 characters"
 reject cache-extension-query toplevel '.url = "https://getbusbar.com/busbar.zip?source=cdn"' "invalid Windows Scoop cache filename extension"
+for bracket in '[' ']' '[stable]'; do
+  reject cache-extension-brackets toplevel \
+    ".url = \"https://getbusbar.com/busbar.exe?etag=.$bracket\"" \
+    "invalid Windows Scoop cache filename extension"
+done
 reject windows-invalid-url-path toplevel '.url = "https://getbusbar.com/dl/a|b/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 reject zero-hash toplevel '.hash = "0" * 64' "hash (top level, no architecture block) must be a 64-char lowercase hex sha256"
 reject wheel-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar.whl"' "bin target does not match a download destination filename"
@@ -490,6 +495,14 @@ reject autoupdate-named-match-number toplevel '
   .checkver = "v([0-9.]+)-(?<Build>[0-9]+)" |
   .autoupdate.url = "https://getbusbar.com/$matchHead/$matchTail/$match1/$match2/$matchBuild/$version/busbar.exe"
 ' 'unresolved autoupdate placeholder $match2'
+reject autoupdate-capture-head-collision toplevel '
+  .checkver = "v(?<version>[0-9.]+)-(?<head>[0-9]+)" |
+  .autoupdate.url = "https://getbusbar.com/$version/busbar.exe"
+' 'checkver capture collides with built-in autoupdate substitution $matchHead'
+reject autoupdate-capture-tail-collision toplevel '
+  .checkver = {url: "https://getbusbar.com/latest.json", re: "v([0-9.]+)-(?<TAIL>[0-9]+)"} |
+  .autoupdate.url = "https://getbusbar.com/$version/busbar.exe"
+' 'checkver capture collides with built-in autoupdate substitution $matchTAIL'
 accept autoupdate-named-match toplevel '
   .checkver = "v([0-9.]+)-(?<build>[0-9]+)-(?<bUiLd_ID>[0-9]+)" |
   .autoupdate.url = "https://getbusbar.com/$matchHeadwin/$matchTailwin/$match1win/$matchBuildwin/$matchBuild_ID/$version/busbar.exe"
@@ -661,6 +674,32 @@ policy_job() {
   { printf '\naudit-example:\n'; cat; } >> "$work/$1.yml" || exit 1
   expect_policy_fail "$work/$1.yml" "$2"
 }
+
+cat "$ci/allowed-tags.yml" > "$work/quoted-flow-value.yml" || exit 1
+cat >> "$work/quoted-flow-value.yml" <<'EOF_YAML' || exit 1
+
+audit-example:
+  timeout: 3h
+  tags: [busbar]
+  artifacts: { paths: ["logs/build retry: notes.txt"] }
+
+multiline-example:
+  timeout: 3h
+  tags: [busbar]
+  artifacts: { paths: ["logs/build
+    retry: notes.txt"] }
+EOF_YAML
+if ! out=$(sh "$policy" "$work/quoted-flow-value.yml" 2>&1); then
+  echo "FAIL: CI policy must accept quoted flow values containing policy keywords: $out"
+  fail=1
+fi
+policy_job flow-policy-key "CI policy fields must use block mappings" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  rules: { nested: {
+    retry: 2
+  } }
+EOF_YAML
 
 for retry in '2' '{ max: 2 }' '{ when: [] }' '{}'; do
   policy_job retry-without-reasons "enabled retry requires a nonempty allowlisted retry.when list" <<EOF_YAML
@@ -1165,14 +1204,14 @@ if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
 fi
 
 mkdir "$work/empty-bucket" || exit 1
-if out=$(sh "$root/scripts/lint-manifests.sh" "$work/empty-bucket" 2>&1) &&
+if out=$(REQUIRE_MANIFESTS=0 sh "$root/scripts/lint-manifests.sh" "$work/empty-bucket" 2>&1) &&
   printf '%s\n' "$out" | grep -Fq 'no manifests in'; then
   echo "ok: empty bucket passes default lint before initial release"
 else
   echo "FAIL: empty bucket must pass default lint: $out"
   fail=1
 fi
-if out=$(sh "$root/scripts/lint-manifests.sh" --require-manifests "$work/empty-bucket" 2>&1) ||
+if out=$(REQUIRE_MANIFESTS=0 sh "$root/scripts/lint-manifests.sh" --require-manifests "$work/empty-bucket" 2>&1) ||
   ! printf '%s\n' "$out" | grep -Fq 'no manifests found in'; then
   echo "FAIL: --require-manifests must fail on an empty bucket: $out"
   fail=1
@@ -1216,6 +1255,25 @@ cp "$valid/busbar.json" "$work/-bucket/busbar.json" || exit 1
   }
 expect_lint_output 1 "$work/non-regular/x.json: manifest must be a readable regular file" \
   sh "$lint" "$work/non-regular"
+mkdir "$work/fifo" && mkfifo "$work/fifo/busbar.json" || exit 1
+# Bound the check and kill the whole linter process group if a FIFO read hangs.
+expect_lint_output 1 "$work/fifo/busbar.json: manifest must be a readable regular file" \
+  perl -MPOSIX=setpgid -e '
+    my $pid = fork();
+    defined $pid or die "fork: $!";
+    if ($pid == 0) {
+      setpgid(0, 0) == 0 or die "setpgid: $!";
+      exec @ARGV or die "exec: $!";
+    }
+    $SIG{ALRM} = sub {
+      kill "KILL", -$pid;
+      waitpid($pid, 0);
+      die "manifest lint blocked on a FIFO\n";
+    };
+    alarm 10;
+    waitpid($pid, 0) == $pid or die "waitpid: $!";
+    exit($? & 127 ? 2 : $? >> 8);
+  ' -- sh "$lint" "$work/fifo"
 cp "$lint" "$work/jq-error/lint-manifests.sh" || exit 1
 {
   cat "$root/scripts/lint-manifest.jq" &&

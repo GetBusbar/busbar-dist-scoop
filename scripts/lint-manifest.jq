@@ -57,7 +57,7 @@ def check_download_url($where):
   if is_https_url then
     # Scoop passes the original URL, including any rename fragment, to GetExtension.
     (cache_extension |
-      select(test("[<>:\"\\\\|?*[:cntrl:]]| \\z")) |
+      select(test("[<>:\"\\\\|?*\\[\\][:cntrl:]]| \\z")) |
       "invalid Windows Scoop cache filename extension\($where): \(. | display)"),
     (download_filename |
     if reserved_device then
@@ -588,6 +588,11 @@ def check_autoupdate:
     .autoupdate | . as $update |
     if type != "object" then "autoupdate must be an object"
     else
+      # Scoop adds custom keys to a case-insensitive substitution table.
+      ([first(update_samples) | keys_unsorted[] | ascii_downcase] as $builtins |
+        $captures | keys_unsorted[] | . as $key |
+        select($builtins | index($key | ascii_downcase) != null) |
+        "checkver capture collides with built-in autoupdate substitution $\($key)"),
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
       check_update_fields("autoupdate"; $manifest; {}; {}; $captures),
       (select(has("url")) |

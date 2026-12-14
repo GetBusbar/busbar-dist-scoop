@@ -33,7 +33,33 @@ if ! command -v iconv >/dev/null 2>&1; then
   echo "FAIL: iconv is required to validate manifest UTF-8" >&2
   exit 1
 fi
+if ! command -v perl >/dev/null 2>&1; then
+  echo "FAIL: perl is required to snapshot manifests safely" >&2
+  exit 1
+fi
 max_bytes=1048576
+snapshot_program='
+  use strict;
+  use warnings;
+  use Fcntl qw(O_RDONLY O_NONBLOCK O_NOFOLLOW);
+  use Errno qw(EINTR);
+
+  my ($path, $remaining) = @ARGV;
+  sysopen(my $input, $path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 2;
+  -f $input or exit 2;
+  binmode STDOUT or exit 1;
+  while ($remaining > 0) {
+    my $size = sysread($input, my $chunk, $remaining < 65536 ? $remaining : 65536);
+    if (!defined $size) {
+      next if $! == EINTR;
+      exit 1;
+    }
+    last if $size == 0;
+    print STDOUT $chunk or exit 1;
+    $remaining -= $size;
+  }
+  close STDOUT or exit 1;
+'
 display_filter='$path | @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
   if .control == "\u2028" then "\\u2028"
   elif .control == "\u2029" then "\\u2029"
@@ -98,13 +124,23 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
   display_filter=$4
   max_bytes=$5
   snap=$6
-  shift 6
+  snapshot_program=$7
+  shift 7
   fail=0
   found=
   report() {
     display=$(jq -nr --arg path "$f" "$display_filter") ||
       { echo "FAIL: jq could not format manifest path" >&2; exit 1; }
     printf "%s: %s\n" "$display" "$1" >&3
+  }
+  snapshot() {
+    perl -e "$snapshot_program" -- "$path" "$((max_bytes + 1))" > "$snap"
+    case $? in
+      0) return 0 ;;
+      2) report "manifest must be a readable regular file" ;;
+      *) report "could not snapshot manifest" ;;
+    esac
+    return 1
   }
   for path do
     [ "$path" != "${base:-/}" ] || continue
@@ -126,10 +162,8 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
           report "manifest filename stem must not end in a period"
         elif case ${rel%%.*} in con|prn|aux|nul|com[1-9]|lpt[1-9]) true ;; *) false ;; esac; then
           report "reserved Windows device name in manifest filename"
-        elif ! [ -f "$path" ] || ! [ -r "$path" ]; then
-          report "manifest must be a readable regular file"
-        elif ! head -c "$((max_bytes + 1))" < "$path" > "$snap"; then
-          report "could not snapshot manifest"
+        elif ! snapshot; then
+          : # snapshot already reported the failure
         elif ! bytes=$(wc -c < "$snap"); then
           report "could not measure manifest size"
         elif [ "$bytes" -gt "$max_bytes" ]; then
@@ -160,7 +194,7 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
   done
   printf "%s" "$found"
   exit "$fail"
-' sh "$scan" "$dir" "$filter" "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" {} +) || exit 1
+' sh "$scan" "$dir" "$filter" "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" "$snapshot_program" {} +) || exit 1
 exec 3>&-
 
 [ -z "$manifests" ] || exit 0
