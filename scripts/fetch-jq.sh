@@ -15,8 +15,14 @@ case "$dir" in
 esac
 cd "$dir"
 MAX_BYTES=20971520
+stage=
+cancelled=0
+trap 'if [ -n "$stage" ]; then rm -rf "$stage"; fi' 0
+trap 'cancelled=1' HUP INT TERM
 stage=$(mktemp -d ./.fetch-jq.XXXXXX)
-trap 'rm -rf "$stage"' 0
+if [ "$cancelled" -ne 0 ]; then
+  exit 1
+fi
 trap 'exit 1' HUP INT TERM
 chmod 700 "$stage"
 (

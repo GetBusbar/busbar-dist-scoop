@@ -447,9 +447,15 @@ accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/r
 accept xpath-absolute-version release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version"'
 accept xpath-root-in-predicate release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version[/]"'
 reject xpath-document-root release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/"' "checkver.xpath must be a valid version extractor"
-for xpath in "." "./." "(. )" "/./." "self::node()" "/self::node()" "./self::node()" "self::node()/."; do
+for xpath in "." "./." "(. )" "/./." "self::node()" "/self::node()" "./self::node()" "self::node()/." \
+  "/release/.." "/release/parent::node()" "//release/.." "/release/version/../.." \
+  "/release/version/ancestor::node()" "/release/version/ancestor-or-self::node()" \
+  "(/release)/.." "/release/version | /release/.."; do
   reject xpath-document-self release-full "del(.checkver.jsonpath) | .checkver.xpath = \"$xpath\"" "checkver.xpath must be a valid version extractor"
 done
+accept xpath-element-parent release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/.."'
+accept xpath-element-parent-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/parent::node()"'
+accept xpath-element-parent-descend release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/../release/version"'
 accept xpath-element-self release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/."'
 accept xpath-element-self-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/self::node()"'
 accept xpath-intermediate-self release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/./version"'
@@ -1657,6 +1663,14 @@ if [ ! -f "$work/pinned-bucket.moved/busbar.json" ]; then
   fail=1
 fi
 
+reject top-level-fallback-missing-bin release-full '
+  .url = .architecture."64bit".url |
+  .hash = .architecture."64bit".hash |
+  del(.bin) |
+  .architecture."64bit" = {bin: "busbar.exe"}
+' "missing bin (top-level defaults)"
+
+expect_lint_output 1 "FAIL: bucket directory argument must not be empty" sh "$lint" --require-manifests ""
 expect_lint_output 1 "FAIL: REQUIRE_MANIFESTS must be 0 or 1" env REQUIRE_MANIFESTS=2 sh "$lint" "$valid"
 expect_lint_output 1 "FAIL: unknown option: --bogus" sh "$lint" --bogus
 expect_lint_output 1 "FAIL: expected at most one bucket directory argument" sh "$lint" "$valid" "$fx/toplevel"
