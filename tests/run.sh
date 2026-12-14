@@ -548,6 +548,12 @@ reject autoupdate-arch-without-manifest-url release-full 'del(.architecture["64b
 reject invalid-autoupdate-entry release-full '.autoupdate.architecture["64bit"] |= .url' "autoupdate.architecture.64bit must be an object"
 reject missing-autoupdate-arch-url release-full '.autoupdate.architecture["64bit"] = {}' "missing url under autoupdate.architecture.64bit"
 reject unversioned-update release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/zip"' 'url under autoupdate.architecture.64bit must contain the $version placeholder'
+reject unresolved-update-url-placeholder release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$verison/busbar-x86_64-pc-windows-msvc.zip"' 'url under autoupdate.architecture.64bit contains an unresolved placeholder after expansion'
+reject unresolved-update-url-array-placeholder release-full '
+  .architecture["64bit"].url = [.architecture["64bit"].url, "https://getbusbar.com/download/busbar/v1.6.0/extra.zip"] |
+  .architecture["64bit"].hash = [.architecture["64bit"].hash, "2222222222222222222222222222222222222222222222222222222222222222"] |
+  .autoupdate.architecture["64bit"].url = [.autoupdate.architecture["64bit"].url, "https://getbusbar.com/download/busbar/v$version/$verison/extra.zip"]
+' 'url under autoupdate.architecture.64bit contains an unresolved placeholder after expansion'
 reject invalid-update-hash release-full '.autoupdate.hash = []' "autoupdate.hash must be an object"
 reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "autoupdate.hash.mode must be a supported Scoop hash mode"
 reject unknown-update-hash-mode release-full '.autoupdate.hash.mode = "extrat"' "autoupdate.hash.mode must be a supported Scoop hash mode"

@@ -661,6 +661,8 @@ def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $c
   select(all($urls[]; is_https_url)) |
   " under \($where)" as $scope |
   [($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
+    ($expanded[] | select(contains("$")) |
+      "url\($scope) contains an unresolved placeholder after expansion: \(. | display)"),
     check_url($expanded; $scope),
     ($expanded | check_cache_filename($sample.version; $scope)),
     check_download_contents($expanded; $bin; $extract_dir; $scope),
