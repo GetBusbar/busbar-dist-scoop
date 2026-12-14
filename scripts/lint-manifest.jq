@@ -310,9 +310,9 @@ def url_embedded_versions($want):
   ($want | gsub("\\."; "\\.")) as $want_re |
   (split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0))) as $segs |
   [
-    # Directory segments: exact tag/version segment like /v1.6.0/ or /1.6.0-rc.1/.
+    # Directory segments: exact tag/version segment like /v1.6.0/, /1.6.0-rc.1/, or /v1.6.0+build.1/.
     ($segs[:-1][] |
-      capture("\\Av?(?<ver>(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)\\z") |
+      capture("\\Av?(?<ver>(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?\\z") |
       .ver | select(. != $want)),
     # Filename segment: ignore exact matches of $want (including custom hyphenated prereleases),
     # then flag any other embedded X.Y.Z (and explicit prerelease tokens) without misreading
@@ -320,9 +320,9 @@ def url_embedded_versions($want):
     (($segs[-1] // "") |
       sub("(?:\\.tar\\.(?:gz|xz|bz2|zst)|\\.(?:zip|exe|msi|7z|rar|nupkg|tgz|txz|tbz2|whl))\\z"; ""; "i") |
       (if ($want | length) > 0 then
-         gsub("(?<sep>\\A|[-_])v?\($want_re)(?=\\z|[-_](?!(?:alpha|beta|rc|pre|dev|nightly|preview)(?:[._-]|\\z|[0-9])))"; .sep)
+         gsub("(?<sep>\\A|[-_])v?\($want_re)(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?=\\z|[-_](?!(?:alpha|beta|rc|pre|dev|nightly|preview)(?:[._-]|\\z|[0-9])))"; .sep)
        else . end) |
-      scan("(?:\\A|[-_])v?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc|pre|dev|nightly|preview)(?:\\.[0-9A-Za-z]+|[0-9]+)*)?)(?=\\z|[-_])") |
+      scan("(?:\\A|[-_])v?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc|pre|dev|nightly|preview)(?:\\.[0-9A-Za-z]+|[0-9]+)*)?)(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?=\\z|[-_])") |
       .[0] | select(. != $want))
   ] | unique;
 def check_url_version($url; $ver; $where):
