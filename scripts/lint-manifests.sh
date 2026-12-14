@@ -60,6 +60,17 @@ snapshot_program='
   }
   close STDOUT or exit 1;
 '
+# jq also accepts non-JSON number spellings. Check the original tokens,
+# keeping quoted text intact. The manifest parser checks their structure.
+json_tokens_program='
+  while (/\G(?:
+    [\x20\t\r\n{}\[\]:,]++ |
+    "(?:[^"\\\x00-\x1f]++|\\(?:["\\\/bfnrt]|u[0-9a-fA-F]{4}))*+" |
+    (?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)
+      (?=[\x20\t\r\n{}\[\]:,]|\z)
+  )/gcx) {}
+  exit(/\G\z/gc ? 0 : 1);
+'
 display_filter='$path | @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
   if .control == "\u2028" then "\\u2028"
   elif .control == "\u2029" then "\\u2029"
@@ -84,7 +95,9 @@ if ! [ -d "$dir" ] || ! [ -r "$dir" ] || ! [ -x "$dir" ]; then
   printf '%s: expected a readable, searchable directory\n' "$display_dir" >&2
   exit 1
 fi
-filter="$(dirname "$0")/lint-manifest.jq"
+scripts_dir=$(dirname "$0")
+filter="$scripts_dir/lint-manifest.jq"
+strict_filter="$scripts_dir/check-strict-json.jq"
 printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
 
 # Check collisions across the entire bucket, including across find batches.
@@ -125,7 +138,9 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
   max_bytes=$5
   snap=$6
   snapshot_program=$7
-  shift 7
+  strict_filter=$8
+  json_tokens_program=$9
+  shift 9
   fail=0
   found=
   report() {
@@ -139,6 +154,19 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
       0) return 0 ;;
       2) report "manifest must be a readable regular file" ;;
       *) report "could not snapshot manifest" ;;
+    esac
+    return 1
+  }
+  strict_json() {
+    jq -n --stream -f "$strict_filter" -- "$snap" >/dev/null 2>&1
+    case $? in
+      0)
+        if perl -0777 -ne "$json_tokens_program" < "$snap"; then return 0; fi
+        report "not valid JSON" ;;
+      4|5) report "not valid JSON" ;;
+      10) report "not valid JSON: duplicate object key" ;;
+      11) report "not valid JSON: non-finite number" ;;
+      *) report "jq could not validate manifest" ;;
     esac
     return 1
   }
@@ -172,6 +200,8 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
           report "manifest contains NUL byte"
         elif ! iconv -f UTF-8 -t UTF-8 < "$snap" >/dev/null 2>&1; then
           report "manifest contains invalid UTF-8"
+        elif ! strict_json; then
+          : # strict_json already reported the failure
         else
           jq -ers --arg file "$f" -f "$filter" -- "$snap" >&3 2>/dev/null
           case $? in
@@ -194,7 +224,8 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
   done
   printf "%s" "$found"
   exit "$fail"
-' sh "$scan" "$dir" "$filter" "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" "$snapshot_program" {} +) || exit 1
+' sh "$scan" "$dir" "$filter" "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" "$snapshot_program" \
+  "$strict_filter" "$json_tokens_program" {} +) || exit 1
 exec 3>&-
 
 [ -z "$manifests" ] || exit 0

@@ -633,7 +633,8 @@ def check_update_hash($where):
         if (.xpath | is_nonempty_str and (has_unresolved_placeholder or is_xpath)) then empty
         else "\($where).xpath must be a valid XPath node selection" end
       else
-        if (.[$key] | is_jsonpath) then empty else "\($where).\($key) must be a valid JSONPath" end
+        if (.[$key] | is_nonempty_str and (has_unresolved_placeholder or is_jsonpath)) then empty
+        else "\($where).\($key) must be a valid JSONPath" end
       end)
   end;
 def update_samples($current):
@@ -709,12 +710,13 @@ def hash_url_substitutions:
   };
 def check_effective_update_hash($urls; $hash; $captures; $current; $where):
   ([$urls | download_urls | strings] as $download_templates |
-   if ($download_templates | length) > 0 then
+   ($hash | any(.url, .xpath, .jsonpath, .jp; is_nonempty_str)) as $needs_substitutions |
+   if $download_templates != [] or $needs_substitutions then
      [($captures + update_samples($current)) as $sample |
-       $download_templates[] | expand_update_template($sample) |
-       . as $download |
-       (if ($hash.url | is_nonempty_str) or ($hash.xpath | is_nonempty_str) then
-         $sample + ($download | hash_url_substitutions)
+       (if $download_templates == [] then null
+        else $download_templates[] | expand_update_template($sample) end) as $download |
+       (if $needs_substitutions then
+         $sample + ($download | if . == null then {} else hash_url_substitutions end)
        else {} end) as $substitutions |
        ($hash.url | if is_nonempty_str then
          expand_update_template($substitutions)
@@ -726,18 +728,16 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
        ($hash.xpath | select(is_nonempty_str) | expand_update_template($substitutions) |
          select(has_unresolved_placeholder or (is_xpath | not)) |
          "\($where).xpath must be a valid XPath node selection after expansion with no unresolved placeholders"),
+       (("jsonpath", "jp") as $selector |
+         $hash[$selector] | select(is_nonempty_str) | expand_update_template($substitutions) |
+         select(has_unresolved_placeholder or (is_jsonpath | not)) |
+         "\($where).\($selector) must be a valid JSONPath after expansion with no unresolved placeholders"),
        # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
-       (if $checksum == "" and
+       (if $download != null and $checksum == "" and
            ($download | test("(?:downloads\\.)?sourceforge.net/projects?/[^/]+/(?:files/)?"; "i")) and
            ($download | test("https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^/]+"; "i") | not) then
          "\($where) automatically selects SourceForge SHA-1 hashing, but SHA-256 is required"
        else empty end)]
-   elif ($hash.url | is_nonempty_str) then
-     [($captures + update_samples($current)) as $sample |
-       ($hash.url | expand_update_template($sample)) as $checksum |
-       if ($checksum | (is_https_url | not) or has_unresolved_placeholder) then
-         "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
-       else empty end]
    else [] end) | unique[];
 def check_update_capture_references($captures; $where):
   ($captures + {matchHead: "", matchTail: ""} | keys_unsorted) as $known |
