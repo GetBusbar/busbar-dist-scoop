@@ -315,6 +315,7 @@ for escape in '\_' '\j' '\p{Greek}' '\P{Greek}' '\x{2E}' '\o{56}' '\Q.\E'; do
   done
 done
 accept checkver-unicode-category toplevel '.checkver = "(\\p{Nd}+)"'
+accept checkver-mixed-case-version-capture toplevel '.checkver = "(?<Version>[0-9.]+)"'
 accept checkver-unicode-category-in-class toplevel '.checkver = "([\\p{Nd}]+)"'
 accept checkver-shared-escapes toplevel '.checkver = "\\A(?<version>[\\b\\cA\\u002e\\x2e\\d]+)\\k<version>\\z"'
 accept checkver-numeric-backreference toplevel '.checkver = "([0-9.]+)\\1"'
@@ -339,7 +340,9 @@ accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver
 reject checkver-absent-replacement-group release-full '.checkver.regex = "(?:v)([0-9.]+)(?= )" | .checkver.replace = "$2"' "checkver.replace references nonexistent capture group"
 reject checkver-absent-named-replacement-group release-full '.checkver.regex = "(?<version>[0-9.]+)" | .checkver.replace = "${missing}"' "checkver.replace references nonexistent capture group"
 reject checkver-effective-replacement-regex release-full '.checkver.regex = "(a)(b)" | .checkver.re = "(a)" | .checkver.replace = "${2}"' "checkver.replace references nonexistent capture group"
-accept checkver-replacement-groups release-full '.checkver.regex = "(?i:v)(?<version>[0-9.]+)([a-z])" | .checkver.replace = "$1${2}${version}$$3$0$&$`$\u0027$+$_"'
+accept checkver-replacement-groups release-full '.checkver.regex = "(?i:v)(?<version>[0-9.]+)([a-z])" | .checkver.replace = "$1${2}${version}.-_+$0$&$`$\u0027$+$_"'
+reject checkver-replacement-slash release-full '.checkver.regex = "([0-9.]+)" | .checkver.replace = "release/$1"' "checkver.replace contains literal characters outside Scoop's version alphabet"
+reject checkver-replacement-dollar release-full '.checkver.regex = "([0-9.]+)" | .checkver.replace = "$$1"' "checkver.replace contains literal characters outside Scoop's version alphabet"
 accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/rss/channel/item[1]/title"'
 accept xpath-absolute-version release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version"'
 accept xpath-root-in-predicate release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version[/]"'
@@ -404,6 +407,13 @@ reject jsonpath-unclosed-quote release-full '.checkver.jp = "$[\u0027version]"' 
 accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
 reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
 accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]'
+reject expanded-autoupdate-duplicate-filename toplevel '
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .autoupdate.url = ["https://getbusbar.com/a/$version.zip", "https://getbusbar.com/b/$version/$dotVersion.zip"]
+' "duplicate download destination filename under autoupdate"
+reject expanded-autoupdate-reserved-filename toplevel '
+  .autoupdate.url = "https://getbusbar.com/$version/COM$majorVersion.zip"
+' "invalid Windows download destination filename under autoupdate: reserved Windows device name"
 reject root-autoupdate-bin-mismatch toplevel '.autoupdate.url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate"
 reject arch-autoupdate-bin-mismatch release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
 reject inherited-autoupdate-bin-mismatch toplevel '.architecture = {"64bit":{"bin":"busbar.exe"}} | del(.bin) | .autoupdate.url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
@@ -431,6 +441,12 @@ reject invalid-update-hash release-full '.autoupdate.hash = []' "autoupdate.hash
 reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "autoupdate.hash.mode must be a supported Scoop hash mode"
 reject unknown-update-hash-mode release-full '.autoupdate.hash.mode = "extrat"' "autoupdate.hash.mode must be a supported Scoop hash mode"
 accept update-hash-mode release-full '.autoupdate.hash.mode = "download"'
+reject update-hash-mode-missing-xpath release-full '.autoupdate.hash.mode = "xpath"' "autoupdate.hash.mode xpath requires an xpath selector"
+reject update-hash-mode-empty-xpath release-full '.autoupdate.hash |= . + {mode: "xpath", xpath: ""}' "autoupdate.hash.xpath must be a valid XPath node selection"
+reject update-hash-mode-missing-jsonpath release-full '.autoupdate.architecture["64bit"].hash = {mode: "json"}' "autoupdate.architecture.64bit.hash.mode json requires a jsonpath or jp selector"
+accept update-hash-mode-with-jp release-full '.autoupdate.hash |= . + {mode: "json", jp: "$.sha256"}'
+accept update-hash-mode-overridden-by-xpath release-full '.autoupdate.hash |= . + {mode: "json", xpath: "//sha256"}'
+accept update-hash-mode-overridden-by-jsonpath release-full '.autoupdate.hash |= . + {mode: "xpath", jsonpath: "$.sha256"}'
 accept update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets[?(@.name == \u0027$basename\u0027)].sha256"'
 reject invalid-update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets["' "autoupdate.hash.jsonpath must be a valid JSONPath"
 reject invalid-update-hash-jp release-full '.autoupdate.architecture["64bit"].hash.jp = "$."' "autoupdate.architecture.64bit.hash.jp must be a valid JSONPath"
@@ -1063,8 +1079,9 @@ expect_lint_output() {
 }
 
 valid="$fx/release-full"
-expect_lint_output 0 "ok: $valid/busbar.json" sh "$lint" --require-manifests "$valid"
-expect_lint_output 0 "ok: $valid/busbar.json" env REQUIRE_MANIFESTS=1 sh "$lint" "$valid"
+valid_path=$(display_path "$valid/busbar.json") || exit 1
+expect_lint_output 0 "ok: $valid_path" sh "$lint" --require-manifests "$valid"
+expect_lint_output 0 "ok: $valid_path" env REQUIRE_MANIFESTS=1 sh "$lint" "$valid"
 expect_lint_output 1 "FAIL: REQUIRE_MANIFESTS must be 0 or 1" env REQUIRE_MANIFESTS=2 sh "$lint" "$valid"
 expect_lint_output 1 "FAIL: unknown option: --bogus" sh "$lint" --bogus
 expect_lint_output 1 "FAIL: expected at most one bucket directory argument" sh "$lint" "$valid" "$fx/toplevel"
@@ -1083,7 +1100,7 @@ cp "$lint" "$work/jq-error/lint-manifests.sh" || exit 1
   cat "$root/scripts/lint-manifest.jq" &&
   printf '\n| halt_error(6)\n'
 } > "$work/jq-error/lint-manifest.jq" || exit 1
-expect_lint_output 1 "$valid/busbar.json: jq could not validate manifest" \
+expect_lint_output 1 "$valid_path: jq could not validate manifest" \
   sh "$work/jq-error/lint-manifests.sh" "$valid"
 
 exit "$fail"
