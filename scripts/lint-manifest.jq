@@ -249,8 +249,20 @@ def bin_shim_names:
   if type == "string" then (path_segments | last // empty) | ascii_downcase | sub("\\.exe\\z"; "")
   elif type == "array" then .[1] | strings | ascii_downcase
   else empty end;
+def decode_percent:
+  gsub("(?<bytes>%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3})|%[89a-f][0-9a-f]";
+    if .bytes == null then "\ufffd"
+    else
+      [.bytes | ascii_downcase | scan("[0-9a-f]") | . as $digit | "0123456789abcdef" | index($digit)] as $hex |
+      [$hex | range(0; length; 2) as $i | .[$i] * 16 + .[$i + 1]] as $bytes |
+      (reduce $bytes[1:][] as $byte
+        ($bytes[0] % ([256, 128, 32, 16, 8][$bytes | length]); . * 64 + ($byte % 64))) |
+      if . < [0, 0, 128, 2048, 65536][$bytes | length] or
+         . > 1114111 or (. >= 55296 and . <= 57343) then "\ufffd"
+      else [.] | implode end
+    end; "i");
 def url_source_filename:
-  split("#")[0] | split("?")[0] | split("/") | last | ascii_downcase;
+  split("#")[0] | split("?")[0] | split("/") | last | decode_percent | ascii_downcase;
 def is_non_windows_download:
   [url_source_filename, download_filename] | any(
     test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z")
@@ -308,18 +320,6 @@ def check_bin($val; $where):
   end;
 def bin_targets:
   download_urls | if type == "array" then .[0] else . end | strings;
-def decode_percent:
-  gsub("(?<bytes>%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3})|%[89a-f][0-9a-f]";
-    if .bytes == null then "\ufffd"
-    else
-      [.bytes | ascii_downcase | scan("[0-9a-f]") | . as $digit | "0123456789abcdef" | index($digit)] as $hex |
-      [$hex | range(0; length; 2) as $i | .[$i] * 16 + .[$i + 1]] as $bytes |
-      (reduce $bytes[1:][] as $byte
-        ($bytes[0] % ([256, 128, 32, 16, 8][$bytes | length]); . * 64 + ($byte % 64))) |
-      if . < [0, 0, 128, 2048, 65536][$bytes | length] or
-         . > 1114111 or (. >= 55296 and . <= 57343) then "\ufffd"
-      else [.] | implode end
-    end; "i");
 def url_embedded_versions($ver):
   ($ver | split("+")[0]) as $want_base |
   (split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0) | decode_percent)) as $segs |
@@ -1007,7 +1007,20 @@ def check_architecture:
              elif ($root | has("bin") | not) then "missing bin\($where)"
              else empty end)
           end
-        end)
+        end),
+      ([
+        (if ($root | has("url") and has("hash")) then
+           {u: [$root.url | download_urls], h: [$root.hash | download_urls]}
+         else empty end),
+        (to_entries[] | select((.key | valid_arch) and (.value | type == "object")) | .value |
+           {u: [(if .url == null then $root.url else .url end) | download_urls],
+            h: [(if .hash == null then $root.hash else .hash end) | download_urls]})
+        | select((.u | length) == (.h | length))
+        | range(0; .u | length) as $i
+        | select((.u[$i] | is_https_url) and (.h[$i] | is_sha256))
+        | {url: (.u[$i] | split("#")[0]), hash: .h[$i]}
+      ] | group_by(.url)[] | select(([.[].hash] | unique | length) > 1) |
+        "conflicting sha256 hashes for download url: \(.[0].url | display)")
     end);
 
 def check_manifest:
