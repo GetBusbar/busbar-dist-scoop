@@ -422,6 +422,10 @@ reject bin-array-empty-string toplevel '.bin = ["busbar.exe", ""]' "unsafe path 
 reject version-only-bump release-full '.version = "1.7.0"' 'url under architecture.64bit references version "1.6.0" instead of manifest version "1.7.0"'
 reject autoupdate-stale-filename release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' 'url under autoupdate.architecture.64bit contains hardcoded version "1.6.0"'
 reject prerelease-points-to-stable-zip toplevel '.version = "1.6.0-rc.2" | .url = "https://getbusbar.com/download/busbar/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' 'url (top level, no architecture block) references version "1.6.0" instead of manifest version "1.6.0-rc.2"'
+reject stable-points-to-prerelease-zip toplevel '.url = "https://getbusbar.com/download/busbar/busbar-1.6.0-rc.1-x86_64-pc-windows-msvc.zip"' 'url (top level, no architecture block) references version "1.6.0-rc.1" instead of manifest version "1.6.0"'
+reject arm64-with-x86-binary release-full '.architecture.arm64 = {"url":"https://getbusbar.com/download/busbar/v1.6.0/busbar-x86-pc-windows-msvc.zip","hash":.architecture["64bit"].hash}' 'wrong-architecture download asset under architecture.arm64'
+reject x86-32bit-with-armv7-binary release-full '.architecture["32bit"] = {"url":"https://getbusbar.com/download/busbar/v1.6.0/busbar-armv7-pc-windows-msvc.zip","hash":.architecture["64bit"].hash}' 'wrong-architecture download asset under architecture.32bit'
+reject arch-url-override-inherits-root-hash toplevel '.architecture = {"arm64":{"url":"https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-pc-windows-msvc.zip"}}' 'missing hash under architecture.arm64: architecture url overrides root url and cannot inherit root hash'
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||

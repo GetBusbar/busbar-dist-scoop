@@ -260,12 +260,12 @@ def is_approved_busbar_download_url:
 def is_wrong_arch_download($where):
   [url_source_filename, download_filename] | any(
     if ($where | test("arm64")) then
-      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[3-6]86|thumb[a-z0-9]*|armv[0-9]+[a-z0-9]*|riscv[0-9]*)(?:[-_.]|$)")
+      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[3-6]86|x86(?![_-]?64)|win32|thumb[a-z0-9]*|armv[0-9]+[a-z0-9]*|arm32|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*)(?:[-_.]|$)")
     elif ($where | test("32bit")) then
-      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|aarch64|arm64|thumb[a-z0-9]*|riscv64)(?:[-_.]|$)")
+      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|win64|aarch64|arm[a-z0-9]*|thumb[a-z0-9]*|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*)(?:[-_.]|$)")
     else
       # 64bit and top-level/root downloads must not target ARM/Thumb/RISC-V/32-bit x86.
-      test("(?i)(?:^|[-_.])(?:aarch64|arm[a-z0-9]*|thumb[a-z0-9]*|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*|i[3-6]86|x86(?![_-]?64))(?:[-_.]|$)")
+      test("(?i)(?:^|[-_.])(?:aarch64|arm[a-z0-9]*|thumb[a-z0-9]*|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*|i[3-6]86|x86(?![_-]?64)|win32)(?:[-_.]|$)")
     end
   );
 def check_bin_shims($names; $where):
@@ -319,7 +319,9 @@ def url_embedded_versions($want):
     # platform/arch suffixes (e.g. -windows, -x86_64) as semver prereleases.
     (($segs[-1] // "") |
       sub("(?:\\.tar\\.(?:gz|xz|bz2|zst)|\\.(?:zip|exe|msi|7z|rar|nupkg|tgz|txz|tbz2|whl))\\z"; ""; "i") |
-      (if ($want | length) > 0 then gsub("(?<sep>\\A|[-_])v?\($want_re)(?=\\z|[-_])"; .sep) else . end) |
+      (if ($want | length) > 0 then
+         gsub("(?<sep>\\A|[-_])v?\($want_re)(?=\\z|[-_](?!(?:alpha|beta|rc|pre|dev|nightly|preview)(?:[._-]|\\z|[0-9])))"; .sep)
+       else . end) |
       scan("(?:\\A|[-_])v?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc|pre|dev|nightly|preview)(?:\\.[0-9A-Za-z]+|[0-9]+)*)?)(?=\\z|[-_])") |
       .[0] | select(. != $want))
   ] | unique;
@@ -982,6 +984,12 @@ def check_architecture:
           if type != "object" then "architecture.\($arch) must be an object"
           else
             unknown_fields(["url", "hash", "bin", "extract_dir"]; "architecture." + $arch),
+            (if .url != null and .hash == null and $root.url != null and ([.url | download_urls] != [$root.url | download_urls]) then
+               "missing hash\($where): architecture url overrides root url and cannot inherit root hash"
+             else empty end),
+            (if .hash != null and .url == null and $root.hash != null and ([.hash | download_urls] != [$root.hash | download_urls]) then
+               "missing url\($where): architecture hash overrides root hash without overriding root url"
+             else empty end),
             check_url_hash_pair({url: (if .url == null then $root.url else .url end),
                                  hash: (if .hash == null then $root.hash else .hash end)}; $where; $root.version),
             check_extract_field(.; "extract_dir"; $where; "\\A[A-Za-z0-9._-]+\\z"),
