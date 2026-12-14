@@ -426,14 +426,23 @@ def check_checkver_capture_names:
   ($names[] | select(any(scan(capture_word);
     startswith("i") or (. != ascii_upcase and (.[1:] | contains("I"))))) |
     "checkver capture name is locale-sensitive under Turkish title casing: \(display)");
+def github_repo_url:
+  type == "string" and test("\\Ahttps://(www\\.)?github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z"; "i");
+def github_checkver_regex: "(?:v|V)?([0-9.-]+)";
 def check_checkver:
   if has("checkver") then
     .homepage as $homepage |
     .checkver |
     if type == "object" then
-      unknown_fields(["url", "jsonpath", "regex", "re", "jp", "xpath", "reverse", "replace"]; "checkver"),
+      unknown_fields(["url", "github", "jsonpath", "regex", "re", "jp", "xpath", "reverse", "replace"]; "checkver"),
       (if conflicting_selectors then "checkver cannot combine JSONPath and XPath" else empty end),
-      (if (.url | is_https_url | not) then "checkver.url must be an https:// URL" else empty end),
+      (if (has("github") | not) or has("url") then
+        if (.url | is_https_url | not) then "checkver.url must be an https:// URL" else empty end
+       else empty end),
+      (if has("github") and (.github |
+        (github_repo_url or (is_https_url and test("\\Ahttps://api\\.github\\.com/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/.+\\z"; "i"))) | not) then
+        "checkver.github must be a GitHub repository or repository API URL"
+       else empty end),
       (. as $check |
         if any(["jsonpath", "jp", "regex", "re", "xpath"][]; . as $key | $check | has($key)) then
           ["jsonpath", "jp", "regex", "re", "xpath"][] as $key |
@@ -449,18 +458,19 @@ def check_checkver:
           elif (if $key == "xpath" then .[$key] | is_xpath
                 else .[$key] | is_jsonpath end) then empty
           else "checkver.\($key) must be a valid version extractor" end
+        elif has("github") then empty
         else "checkver requires a version extractor" end),
       (if has("reverse") and (.reverse | type) != "boolean" then "checkver.reverse must be a boolean" else empty end),
       (if has("replace") and (.replace | type) != "string" then
         "checkver.replace must be a string"
-      elif (.replace | type == "string" and length > 0) and (has("regex") or has("re") | not) then
+      elif (.replace | type == "string" and length > 0) and (has("regex") or has("re") or has("github") | not) then
         "checkver.replace requires regex or re"
       elif (.replace | type == "string" and length > 0) then
-        check_replace_references(.re // .regex; .replace)
+        check_replace_references(.re // .regex // github_checkver_regex; .replace)
       else empty end)
     elif type == "string" then
       if . == "github" then
-        if ($homepage | type == "string" and test("\\Ahttps://(www\\.)?github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z")) then empty
+        if ($homepage | github_repo_url) then empty
         else "checkver github shorthand requires a GitHub repository homepage" end
       elif (is_regex | not) then
         "checkver string must be a non-empty regex or github shorthand"
@@ -503,8 +513,8 @@ def check_update_hash($where):
     (if (has("regex") or has("find")) and (has("jsonpath") or has("jp") or has("xpath")) then
       "\($where) cannot combine regex or find with JSONPath or XPath" else empty end),
     (effective_hash_mode as $mode |
-     (if (has("url") or ($mode | IN("extract", "json", "xpath", "rdf"))) and (.url | is_https_url | not) then
-       "\($where).url must be an https:// URL"
+     (if (has("url") or ($mode | IN("extract", "json", "xpath", "rdf"))) and (.url | is_nonempty_str | not) then
+       "\($where).url must be an https:// URL after expansion"
      else empty end),
      (if $mode == "xpath" and (has("xpath") | not) then "\($where).mode xpath requires an xpath selector"
      elif $mode == "json" and ((has("jsonpath") or has("jp")) | not) then
@@ -515,7 +525,9 @@ def check_update_hash($where):
         if (.[$key] | is_hash_regex_template) then empty
         else "\($where).\($key) must be a valid Scoop regex template with a SHA-256 first capture ($sha256 or an explicit 64-hex capture)" end
       elif $key == "mode" then
-        if (.mode | IN("extract", "json", "xpath", "rdf", "metalink", "fosshub", "sourceforge", "github", "download")) then empty
+        if (.mode | type == "string" and ascii_downcase == "sourceforge") then
+          "\($where).mode sourceforge returns SHA-1, but SHA-256 is required"
+        elif (.mode | IN("extract", "json", "xpath", "rdf", "metalink", "fosshub", "github", "download")) then empty
         else "\($where).mode must be a supported Scoop hash mode" end
       elif $key == "xpath" then
         if (.xpath | is_xpath) then empty else "\($where).xpath must be a valid XPath node selection" end
@@ -523,11 +535,12 @@ def check_update_hash($where):
         if (.[$key] | is_jsonpath) then empty else "\($where).\($key) must be a valid JSONPath" end
       end)
   end;
-def update_samples:
-  ("1.7.0", "1.2.3-rc.1", "2.0.0") as $version |
+def update_samples($current):
+  (["1.7.0", "1.2.3-rc.1", "2.0.0", "1.7.0+build.1",
+    ($current | select(type == "string" and length > 0))] | unique[]) as $version |
   ($version | split("-")) as $parts |
   ($parts[0] | split(".")) as $numbers |
-  ($version | capture("(?<matchHead>[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)(?<matchTail>.*)")) +
+  ([$version | capture("(?<matchHead>[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)(?<matchTail>.*)")][0] // {}) +
   {
     version: $version,
     dotVersion: ($version | gsub("[._-]"; ".")),
@@ -545,8 +558,9 @@ def capture_title_case:
   gsub("(?<word>\(capture_word))";
     .word | if . == ascii_upcase then . else (.[0:1] | ascii_upcase) + (.[1:] | ascii_downcase) end);
 def update_capture_samples:
-  (if type == "object" then .re // .regex
-   elif type == "string" and . != "github" then .
+  (if type == "object" then .re // .regex // (if (.github | is_nonempty_str) then github_checkver_regex else null end)
+   elif . == "github" then github_checkver_regex
+   elif type == "string" then .
    else null end) |
   if is_regex then
     regex_captures as $groups |
@@ -559,6 +573,65 @@ def update_capture_samples:
 def expand_update_template($sample):
   reduce ($sample | keys_unsorted | sort_by(-length)[]) as $key
     (.; split("$" + $key) | join($sample[$key]));
+def decode_hash_basename:
+  # Scoop applies HttpUtility.UrlDecode to the remote filename.
+  gsub("\\+"; " ") |
+  gsub("(?<bytes>%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3})|%[89a-f][0-9a-f]";
+    if .bytes == null then "\ufffd"
+    else
+      [.bytes | ascii_downcase | scan("[0-9a-f]") | . as $digit | "0123456789abcdef" | index($digit)] as $hex |
+      [$hex | range(0; length; 2) as $i | .[$i] * 16 + .[$i + 1]] as $bytes |
+      (reduce $bytes[1:][] as $byte
+        ($bytes[0] % ([256, 128, 32, 16, 8][$bytes | length]); . * 64 + ($byte % 64))) |
+      if . < [0, 0, 128, 2048, 65536][$bytes | length] or
+         . > 1114111 or (. >= 55296 and . <= 57343) then "\ufffd"
+      else [.] | implode end
+    end; "i");
+def hash_url_substitutions:
+  . as $url |
+  (split("#")[0]) as $origin |
+  ($origin | sub("/+\\z"; "") | split("/") | last) as $leaf |
+  ([$leaf | capture(".*[?=]+(?<name>[\\w._-]+)") | .name][0] // $leaf) |
+  (if (contains(".") | not) or test("\\A[v.0-9]+\\z"; "i") then
+    $origin | split("?")[0] | sub("/+\\z"; "") | split("/") | last
+   else . end) |
+  (if (contains(".") | not) and ($origin != $url) then
+    $url | split("#")[1] | gsub("\\A/+|/+\\z"; "")
+   else . end | decode_hash_basename) as $basename |
+  {
+    url: $origin,
+    baseurl: ($leaf | gsub("(?<meta>[][\\\\.^$*+?(){}|])"; "\\" + .meta) as $literal |
+      $origin | gsub($literal; ""; "i") | sub("/+\\z"; "")),
+    basename: $basename,
+    urlNoExt: ($origin | sub("\\.[^.]*\\z"; "")),
+    basenameNoExt: ($basename | sub("\\.[^.]*\\z"; ""))
+  };
+def check_effective_update_hash($urls; $hash; $captures; $current; $where):
+  ([$urls | download_urls | strings] as $download_templates |
+   if ($download_templates | length) > 0 then
+     [($captures + update_samples($current)) as $sample |
+       $download_templates[] | expand_update_template($sample) |
+       . as $download |
+       ($hash.url | if is_nonempty_str then
+         expand_update_template($sample + ($download | hash_url_substitutions))
+       else "" end) as $checksum |
+       (if ($hash.url | is_nonempty_str) and
+           ($checksum | (is_https_url | not) or contains("$")) then
+         "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
+       else empty end),
+       # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
+       (if $checksum == "" and
+           ($download | test("(?:downloads\\.)?sourceforge.net/projects?/[^/]+/(?:files/)?"; "i")) and
+           ($download | test("https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^/]+"; "i") | not) then
+         "\($where) automatically selects SourceForge SHA-1 hashing, but SHA-256 is required"
+       else empty end)]
+   elif ($hash.url | is_nonempty_str) then
+     [($captures + update_samples($current)) as $sample |
+       ($hash.url | expand_update_template($sample)) as $checksum |
+       if ($checksum | (is_https_url | not) or contains("$")) then
+         "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
+       else empty end]
+   else [] end) | unique[];
 def check_update_capture_references($captures; $where):
   ($captures + {matchHead: "", matchTail: ""} | keys_unsorted) as $known |
   ([.. | strings | scan("\\$(match[A-Za-z0-9_]*)") | .[0]] | unique[]) as $key |
@@ -583,22 +656,22 @@ def check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope):
     ($urls[$i] | download_filename | select(. != $name) |
       "direct download destination filename\($scope) must be invariant: \(. | display)")
   );
-def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $where):
+def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $current; $where):
   [$url | download_urls] as $urls |
   select(all($urls[]; is_https_url)) |
   " under \($where)" as $scope |
-  [($captures + update_samples) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
+  [($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
     check_url($expanded; $scope),
     ($expanded | check_cache_filename($sample.version; $scope)),
     check_download_contents($expanded; $bin; $extract_dir; $scope),
     check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope)] | unique[];
-def check_update_fields($where; $target; $root; $root_update; $captures):
+def check_update_fields($where; $target; $root; $root_update; $captures; $current):
   ($target.url) as $manifest_url |
   ([.url, .extract_dir, .hash] | check_update_capture_references($captures; $where)),
   (if has("url") then
     check_url(.url; " under \($where)"),
     check_update_downloads(.url; $manifest_url // $root.url; $target.bin // $root.bin;
-      $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $captures; $where),
+      $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $captures; $current; $where),
     (.url | if type == "array" then .[] else . end |
       select(is_https_url and (contains("$version") | not)) |
       "url under \($where) must contain the $version placeholder"),
@@ -609,9 +682,9 @@ def check_update_fields($where; $target; $root; $root_update; $captures):
     else empty end)
   else empty end),
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
-  (.extract_dir | download_urls | strings | . as $template |
-    [($captures + update_samples) as $sample | $template | expand_update_template($sample)] | unique[] |
-    select(. != $template and bad_rel_path("\\A[A-Za-z0-9._$-]+\\z")) |
+  (.extract_dir | download_urls | strings | select(contains("$")) | . as $template |
+    [($captures + update_samples($current)) as $sample | $template | expand_update_template($sample)] | unique[] |
+    select(bad_strict_rel_path) |
     "unsafe path in extract_dir under \($where) after expansion: \(. | display)"),
   (if has("extract_dir") and ($target | has("extract_dir") | not) then
     "extract_dir under \($where) requires extract_dir at the corresponding manifest scope"
@@ -630,18 +703,28 @@ def check_autoupdate:
     if type != "object" then "autoupdate must be an object"
     else
       # Scoop adds custom keys to a case-insensitive substitution table.
-      ([first(update_samples) | keys_unsorted[] | ascii_downcase] as $builtins |
+      ([first(update_samples(null)) | keys_unsorted[] | ascii_downcase] as $builtins |
         $captures | keys_unsorted[] | . as $key |
         select($builtins | index($key | ascii_downcase) != null) |
         "checkver capture collides with built-in autoupdate substitution $\($key)"),
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
-      check_update_fields("autoupdate"; $manifest; {}; {}; $captures),
+      check_update_fields("autoupdate"; $manifest; {}; {}; $captures; $manifest.version),
+      (if ($manifest | has("hash")) then
+        check_effective_update_hash($update.url; (($update.hash | objects) // {}); $captures; $manifest.version; "autoupdate.hash")
+      else
+        $manifest.architecture | objects | to_entries[] | select(.key | valid_arch) |
+        .key as $arch |
+        (($update.architecture | objects | .[$arch] | objects) // {}) as $arch_update |
+        ($arch_update.hash // $update.hash) as $hash |
+        (if $arch_update | has("hash") then "autoupdate.architecture.\($arch).hash" else "autoupdate.hash" end) as $where |
+        check_effective_update_hash($arch_update.url // $update.url; (($hash | objects) // {}); $captures; $manifest.version; $where)
+      end),
       (select(has("url")) |
         $manifest.architecture | objects | to_entries[] | select(.key | valid_arch) |
         .key as $arch | .value | objects |
         check_update_downloads($update.url; .url // $manifest.url; .bin // $manifest.bin;
           $update.extract_dir // (($update.architecture | objects)[$arch] | objects | .extract_dir) // .extract_dir // $manifest.extract_dir;
-          $captures; "autoupdate.architecture.\($arch)")),
+          $captures; $manifest.version; "autoupdate.architecture.\($arch)")),
       (if has("extract_dir") and any($manifest.architecture | objects | .[] | objects; has("extract_dir")) then
         "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
        else empty end),
@@ -688,7 +771,7 @@ def check_autoupdate:
                   $target.url != null or
                   ($manifest_arches[$arch] != null and $manifest.url != null) then empty
                else "missing url under \($where)" end),
-              check_update_fields($where; $target; $manifest; $update; $captures)
+              check_update_fields($where; $target; $manifest; $update; $captures; $manifest.version)
             end)
         end
       else empty end)
