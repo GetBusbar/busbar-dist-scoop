@@ -17,7 +17,7 @@ trap 'rm -f jq.download jq.download-ok' 0
 (curl -fsSL --proto '=https' --max-time 120 --max-filesize "$MAX_BYTES" \
   "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$asset" &&
   : > jq.download-ok) | head -c "$((MAX_BYTES + 1))" > jq.download
-if [ "$(wc -c < jq.download)" -gt "$MAX_BYTES" ] || [ ! -f jq.download-ok ]; then
+if ! bytes=$(wc -c < jq.download) || ! [ "$bytes" -le "$MAX_BYTES" ] || [ ! -f jq.download-ok ]; then
   echo "jq download failed or exceeded $MAX_BYTES bytes" >&2
   exit 1
 fi
