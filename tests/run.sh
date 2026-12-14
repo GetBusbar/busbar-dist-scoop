@@ -420,6 +420,8 @@ reject thumbv7a-under-64bit release-full '.architecture["64bit"].url = "https://
 reject checkver-pcre-verb toplevel '.checkver = "(*FAIL)|v([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
 reject bin-array-empty-string toplevel '.bin = ["busbar.exe", ""]' "unsafe path in bin:"
 reject version-only-bump release-full '.version = "1.7.0"' 'url under architecture.64bit references version "1.6.0" instead of manifest version "1.7.0"'
+reject autoupdate-stale-filename release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' 'url under autoupdate.architecture.64bit contains hardcoded version "1.6.0"'
+reject prerelease-points-to-stable-zip toplevel '.version = "1.6.0-rc.2" | .url = "https://getbusbar.com/download/busbar/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' 'url (top level, no architecture block) references version "1.6.0" instead of manifest version "1.6.0-rc.2"'
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||

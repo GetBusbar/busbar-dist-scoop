@@ -307,19 +307,21 @@ def check_bin($val; $where):
 def bin_targets:
   download_urls | if type == "array" then .[0] else . end | strings;
 def url_embedded_versions($want):
-  ($want | split("-")[0]) as $want_core |
+  ($want | gsub("\\."; "\\.")) as $want_re |
   (split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0))) as $segs |
   [
     # Directory segments: exact tag/version segment like /v1.6.0/ or /1.6.0-rc.1/.
     ($segs[:-1][] |
       capture("\\Av?(?<ver>(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)\\z") |
       .ver | select(. != $want)),
-    # Filename segment: check embedded core X.Y.Z and explicit prerelease tokens without
-    # misreading platform/arch suffixes (e.g. -windows, -x86_64) as semver prereleases.
+    # Filename segment: ignore exact matches of $want (including custom hyphenated prereleases),
+    # then flag any other embedded X.Y.Z (and explicit prerelease tokens) without misreading
+    # platform/arch suffixes (e.g. -windows, -x86_64) as semver prereleases.
     (($segs[-1] // "") |
       sub("(?:\\.tar\\.(?:gz|xz|bz2|zst)|\\.(?:zip|exe|msi|7z|rar|nupkg|tgz|txz|tbz2|whl))\\z"; ""; "i") |
+      (if ($want | length) > 0 then gsub("(?<sep>\\A|[-_])v?\($want_re)(?=\\z|[-_])"; .sep) else . end) |
       scan("(?:\\A|[-_])v?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc|pre|dev|nightly|preview)(?:\\.[0-9A-Za-z]+|[0-9]+)*)?)(?=\\z|[-_])") |
-      .[0] | select(if contains("-") then . != $want else . != $want_core end))
+      .[0] | select(. != $want))
   ] | unique;
 def check_url_version($url; $ver; $where):
   select($ver | is_semver) |
@@ -830,13 +832,15 @@ def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $c
   [$url | download_urls] as $urls |
   select(all($urls[]; is_https_url)) |
   " under \($where)" as $scope |
-  [($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
+  ([($urls[] | strings | select(is_https_url) | url_embedded_versions("")[] |
+      "url\($scope) contains hardcoded version \(. | display)"),
+    (($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
     ($expanded[] | select(has_unresolved_placeholder) |
       "url\($scope) contains an unresolved placeholder after expansion: \(. | display)"),
     check_url($expanded; $scope),
     ($expanded | check_cache_filename($sample.version; $scope)),
     check_download_contents($expanded; $bin; $extract_dir; $scope),
-    check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope)] | unique[];
+    check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope))]) | unique[];
 def check_update_fields($where; $target; $root; $root_update; $captures; $current):
   ($target.url) as $manifest_url |
   ([.url, .extract_dir, .hash] | check_update_capture_references($captures; $where)),
