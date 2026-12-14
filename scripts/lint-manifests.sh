@@ -87,66 +87,76 @@ while :; do
   esac
 done
 display_dir=$(jq -nr --arg path "$dir" "$display_filter") || jq_failed
-if [ -L "$dir" ]; then
-  printf '%s: symlinked bucket root not allowed\n' "$display_dir" >&2
-  exit 1
-fi
-if ! [ -d "$dir" ] || ! [ -r "$dir" ] || ! [ -x "$dir" ]; then
-  printf '%s: expected a readable, searchable directory\n' "$display_dir" >&2
-  exit 1
-fi
-scripts_dir=$(dirname "$0")
-filter="$scripts_dir/lint-manifest.jq"
-strict_filter="$scripts_dir/check-strict-json.jq"
-printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
-
-# Check collisions across the entire bucket, including across find batches.
-# Encode each name so newlines in filenames cannot split collision records.
-names=$(
-  for path in "${dir%/}"/* "${dir%/}"/.[!.]* "${dir%/}"/..?*; do
-    case $path in
-      (*.[Jj][Ss][Oo][Nn])
-        jq -nr --arg path "${path##*/}" "($display_filter) | ascii_downcase" || exit 1 ;;
-    esac
-  done
-) || jq_failed
-if ! printf '%s\n' "$names" | DISPLAY_DIR="$display_dir" awk '
-  seen[$0]++ { print ENVIRON["DISPLAY_DIR"] ": case-colliding manifest names: " $0; failed = 1 }
-  END { exit failed }
-' >&2; then
-  exit 1
-fi
-
-# POSIX find propagates a failed invocation of -exec ... {} +. Pass paths
-# directly as arguments so even filenames containing newlines stay intact.
-case $dir in
-  /*|./*|../*) scan=$dir ;;
-  *) scan=./$dir ;;
+origin=$(pwd -P) || exit 1
+scripts_dir=$(dirname "$0") || exit 1
+case $scripts_dir in
+  /*) ;;
+  *) scripts_dir="$origin/$scripts_dir" ;;
 esac
-scan=${scan%/}
 snapshot_dir=$(mktemp -d) || exit 1
 trap 'rm -rf "$snapshot_dir"' 0
 trap 'exit 1' HUP INT TERM
-# Keep diagnostics on the original stdout and capture one marker per
-# successful batch containing a manifest.
-exec 3>&1
-manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -exec sh -c '
-  base=$1
-  dir=$2
+case $snapshot_dir in
+  /*) ;;
+  *) snapshot_dir="$origin/$snapshot_dir" ;;
+esac
+printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
+
+# Pin the bucket before enumeration. The validation shell and its snapshot
+# reader inherit this directory as their cwd even if the original path moves.
+perl -e '
+  use strict;
+  use warnings;
+  use Fcntl qw(O_RDONLY O_NONBLOCK O_NOFOLLOW);
+
+  my ($dir, $display_dir, $origin, @command) = @ARGV;
+  my $directory_flag = eval { Fcntl::O_DIRECTORY() } // 0;
+  my $bucket;
+  if (!sysopen($bucket, $dir, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | $directory_flag)
+      || !-d $bucket || !chdir($bucket)) {
+    my $reason = -l $dir ? "symlinked bucket root not allowed" : "expected a readable, searchable directory";
+    print STDERR "$display_dir: $reason\n";
+    exit 1;
+  }
+  # Resolve relative PATH components against the caller cwd before running tools.
+  $ENV{PATH} = join ":", map { m{^/} ? $_ : "$origin/$_" } split /:/, ($ENV{PATH} // "/usr/bin:/bin"), -1;
+  exec @command or die "FAIL: could not start manifest validation: $!\n";
+' -- "$dir" "$display_dir" "$origin" /bin/sh -c '
+  set -u
+  dir=$1
+  display_dir=$2
   filter=$3
-  display_filter=$4
-  max_bytes=$5
-  snap=$6
-  snapshot_program=$7
-  strict_filter=$8
+  strict_filter=$4
+  display_filter=$5
+  max_bytes=$6
+  snap=$7
+  snapshot_program=$8
   json_tokens_program=$9
   shift 9
+  require_manifests=$1
   fail=0
   found=
+
+  # Reuse one enumeration for collision checks and validation.
+  set -- ./* ./.[!.]* ./..?*
+  names=$(
+    for path do
+      case $path in
+        (*.[Jj][Ss][Oo][Nn])
+          jq -nr --arg path "${path#./}" "($display_filter) | ascii_downcase" || exit 1 ;;
+      esac
+    done
+  ) || { echo "FAIL: jq could not format manifest names" >&2; exit 1; }
+  if ! printf "%s\n" "$names" | DISPLAY_DIR="$display_dir" awk "
+    seen[\$0]++ { print ENVIRON[\"DISPLAY_DIR\"] \": case-colliding manifest names: \" \$0; failed = 1 }
+    END { exit failed }
+  " >&2; then
+    exit 1
+  fi
   report() {
     display=$(jq -nr --arg path "$f" "$display_filter") ||
       { echo "FAIL: jq could not format manifest path" >&2; exit 1; }
-    printf "%s: %s\n" "$display" "$1" >&3
+    printf "%s: %s\n" "$display" "$1"
   }
   snapshot() {
     perl -e "$snapshot_program" -- "$path" "$((max_bytes + 1))" > "$snap"
@@ -171,8 +181,8 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
     return 1
   }
   for path do
-    [ "$path" != "${base:-/}" ] || continue
-    rel=${path#"$base"/}
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    rel=${path#./}
     f=${dir%/}/$rel
     case $rel in
       *.json)
@@ -182,8 +192,6 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
           else
             report "dangling manifest symlink"
           fi
-        elif [ "${rel#*/}" != "$rel" ]; then
-          report "nested manifest not allowed"
         elif case $rel in [!a-z0-9]*|*[!a-z0-9._-]*) true ;; *) false ;; esac; then
           report "manifest filename must match [a-z0-9][a-z0-9._-]*.json"
         elif case ${rel%.json} in *.) true ;; *) false ;; esac; then
@@ -203,7 +211,7 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
         elif ! strict_json; then
           : # strict_json already reported the failure
         else
-          jq -ers --arg file "$f" -f "$filter" -- "$snap" >&3 2>/dev/null
+          jq -ers --arg file "$f" -f "$filter" -- "$snap" 2>/dev/null
           case $? in
             0) found=1; continue ;;
             1) ;;
@@ -216,21 +224,29 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
         report "non-lowercase manifest extension not allowed"
         fail=1 ;;
       *)
-        if [ -d "$path" ]; then
-          report "symlinked manifest directory not allowed"
-          fail=1
-        fi ;;
+        if [ -L "$path" ]; then
+          if [ -d "$path" ]; then
+            report "symlinked manifest directory not allowed"
+          else
+            report "symlinked bucket entry not allowed"
+          fi
+        elif [ -d "$path" ]; then
+          report "nested manifests not allowed (unexpected subdirectory)"
+        elif [ "$rel" = .gitkeep ] && [ -f "$path" ]; then
+          continue
+        else
+          report "unexpected bucket entry; expected a regular .json manifest or .gitkeep"
+        fi
+        fail=1 ;;
     esac
   done
-  printf "%s" "$found"
-  exit "$fail"
-' sh "$scan" "$dir" "$filter" "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" "$snapshot_program" \
-  "$strict_filter" "$json_tokens_program" {} +) || exit 1
-exec 3>&-
-
-[ -z "$manifests" ] || exit 0
-if [ "$require_manifests" = 1 ]; then
-  printf '%s: no manifests found in %s/\n' "$display_dir" "$display_dir" >&2
-  exit 1
-fi
-printf 'lint-manifests: no manifests in %s/ yet (the release commits bucket/busbar.json)\n' "$display_dir"
+  [ "$fail" = 0 ] || exit 1
+  [ -z "$found" ] || exit 0
+  if [ "$require_manifests" = 1 ]; then
+    printf "%s: no manifests found in %s/\n" "$display_dir" "$display_dir" >&2
+    exit 1
+  fi
+  printf "lint-manifests: no manifests in %s/ yet (the release commits bucket/busbar.json)\n" "$display_dir"
+' sh "$dir" "$display_dir" "$scripts_dir/lint-manifest.jq" "$scripts_dir/check-strict-json.jq" \
+  "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" "$snapshot_program" \
+  "$json_tokens_program" "$require_manifests"

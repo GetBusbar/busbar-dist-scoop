@@ -15,28 +15,32 @@ case "$dir" in
 esac
 cd "$dir"
 MAX_BYTES=20971520
-rm -f jq.download-ok
-trap 'rm -f jq.download jq.download-ok' 0
+stage=$(mktemp -d ./.fetch-jq.XXXXXX)
+trap 'rm -rf "$stage"' 0
 trap 'exit 1' HUP INT TERM
-# A success marker carries curl status across the POSIX shell pipeline.
-(curl -q -fsSL --proto '=https' --max-time 120 --max-filesize "$MAX_BYTES" \
-  "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$asset" &&
-  : > jq.download-ok) | head -c "$((MAX_BYTES + 1))" > jq.download
-if ! bytes=$(wc -c < jq.download) || ! [ "$bytes" -le "$MAX_BYTES" ] || [ ! -f jq.download-ok ]; then
-  echo "jq download failed or exceeded $MAX_BYTES bytes" >&2
-  exit 1
-fi
-if command -v sha256sum >/dev/null 2>&1; then
-  printf '%s  jq.download\n' "$sum" | sha256sum -c -
-else
-  printf '%s  jq.download\n' "$sum" | shasum -a 256 -c -
-fi
-chmod 700 jq.download
+chmod 700 "$stage"
+(
+  cd "$stage"
+  # A success marker carries curl status across the POSIX shell pipeline.
+  (curl -q -fsSL --proto '=https' --max-time 120 --max-filesize "$MAX_BYTES" \
+    "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$asset" &&
+    : > jq.download-ok) | head -c "$((MAX_BYTES + 1))" > jq.download
+  if ! bytes=$(wc -c < jq.download) || ! [ "$bytes" -le "$MAX_BYTES" ] || [ ! -f jq.download-ok ]; then
+    echo "jq download failed or exceeded $MAX_BYTES bytes" >&2
+    exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s  jq.download\n' "$sum" | sha256sum -c -
+  else
+    printf '%s  jq.download\n' "$sum" | shasum -a 256 -c -
+  fi
+  chmod 755 jq.download
+)
 if [ -d jq ]; then
   echo "jq install destination is a directory" >&2
   exit 1
 fi
-mv jq.download jq
+mv -f "$stage/jq.download" jq
 if ! [ -f jq ] || ! [ -x jq ] || [ -L jq ]; then
   echo "jq install destination must be an executable regular file" >&2
   exit 1

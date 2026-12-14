@@ -614,6 +614,9 @@ def check_update_hash($where):
      (if (has("url") or ($mode | IN("extract", "json", "xpath", "rdf"))) and (.url | is_nonempty_str | not) then
        "\($where).url must be an https:// URL after expansion"
      else empty end),
+     (if ($mode | ascii_downcase) == "extract" then
+       "\($where): Scoop text extract mode can emit MD5 or SHA-1; use mode \"download\" to compute SHA-256"
+     else empty end),
      (if $mode == "xpath" and (has("xpath") | not) then "\($where).mode xpath requires an xpath selector"
      elif $mode == "json" and ((has("jsonpath") or has("jp")) | not) then
        "\($where).mode json requires a jsonpath or jp selector"
@@ -675,6 +678,12 @@ def update_capture_samples:
 def expand_update_template($sample):
   reduce ($sample | keys_unsorted | sort_by(-length)[]) as $key
     (.; split("$" + $key) | join($sample[$key]));
+def escape_scoop_regex:
+  # Match the characters escaped by .NET Regex.Escape.
+  gsub("(?<meta>[\\\\.$^{\\[(|)*+? #\t\r\n\f])";
+    "\\" + (if .meta == "\t" then "t" elif .meta == "\r" then "r"
+            elif .meta == "\n" then "n" elif .meta == "\f" then "f"
+            else .meta end));
 def decode_hash_basename:
   # Scoop applies HttpUtility.UrlDecode to the remote filename.
   gsub("\\+"; " ") |
@@ -729,8 +738,12 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
          select(has_unresolved_placeholder or (is_xpath | not)) |
          "\($where).xpath must be a valid XPath node selection after expansion with no unresolved placeholders"),
        (("jsonpath", "jp") as $selector |
-         $hash[$selector] | select(is_nonempty_str) | expand_update_template($substitutions) |
-         select(has_unresolved_placeholder or (is_jsonpath | not)) |
+         $hash[$selector] | select(is_nonempty_str) |
+         contains("=~") as $regex_selector |
+         if $regex_selector then expand_update_template($substitutions | map_values(escape_scoop_regex))
+         else expand_update_template($substitutions) end |
+         select((if $regex_selector then any(scan("\\\\.|(\\$[A-Za-z0-9_]+)"); .[0] != null)
+                 else has_unresolved_placeholder end) or (is_jsonpath | not)) |
          "\($where).\($selector) must be a valid JSONPath after expansion with no unresolved placeholders"),
        # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
        (if $download != null and $checksum == "" and
