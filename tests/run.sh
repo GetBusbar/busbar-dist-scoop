@@ -701,6 +701,12 @@ reject github-object-replace-match-two release-full "$github_update"' | .checkve
 reject github-update-match-two release-full "$github_update"' |
   .autoupdate.architecture["64bit"].url |= sub("\\$match1"; "$match2")
 ' 'unresolved autoupdate placeholder $match2'
+reject github-with-xpath release-full '
+  .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar/releases/latest", xpath: "/release/version"}
+' "checkver.github cannot be combined with checkver.xpath"
+reject github-with-url release-full '
+  .checkver = {github: "https://github.com/GetBusbar/busbar", url: "https://getbusbar.com/download/busbar/latest.json"}
+' "checkver.github cannot be combined with checkver.url"
 reject xpath-variable release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@name = $release]/version"' "checkver.xpath must be a valid version extractor"
 reject update-architecture-hash-with-root-hash release-full '
   . + .architecture["64bit"] | .architecture["64bit"] = {} |
@@ -805,7 +811,8 @@ fi
 policy="$root/scripts/check-ci-policy.sh"
 ci="$root/tests/fixtures/ci"
 { printf '\357\273\277' && cat "$ci/allowed-tags.yml"; } > "$work/allowed-tags-bom.yml" || exit 1
-for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml" "$ci/allowed-tags.yml" "$work/allowed-tags-bom.yml"; do
+sed 's/^workflow:/workflow :/' "$ci/allowed-tags.yml" > "$work/allowed-tags-spaced-workflow.yml" || exit 1
+for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml" "$ci/allowed-tags.yml" "$work/allowed-tags-bom.yml" "$work/allowed-tags-spaced-workflow.yml"; do
   if out=$(sh "$policy" "$config" 2>&1); then
     echo "ok: CI policy accepts ${config##*/}"
   else

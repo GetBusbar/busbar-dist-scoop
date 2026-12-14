@@ -550,7 +550,9 @@ def check_checkver:
     if type == "object" then
       unknown_fields(["url", "github", "jsonpath", "regex", "re", "jp", "xpath", "reverse", "replace"]; "checkver"),
       (if conflicting_selectors then "checkver cannot combine JSONPath and XPath" else empty end),
-      (if (has("github") | not) or has("url") then
+      (if has("github") and has("xpath") then "checkver.github cannot be combined with checkver.xpath" else empty end),
+      (if has("github") and has("url") then "checkver.github cannot be combined with checkver.url" else empty end),
+      (if (has("github") | not) then
         if (.url | is_https_url | not) then "checkver.url must be an https:// URL" else empty end
        else empty end),
       (if has("github") and (.github |
