@@ -46,6 +46,7 @@ def download_filename:
   split("/") | last | (split("?")[0] // "") | ascii_downcase;
 def download_urls: if type == "array" then .[] else . end;
 def extractable_filename:
+  (test("\\.exe\\z") | not) and
   test("\\.(zip|msi)\\z|\\.(001|7z|bz(ip)?2?|gz|img|iso|lzma|lzh|nupkg|rar|tar|t[abgpx]z2?|t?zst|xz)(\\.[^0-9.]+)?\\z");
 def cache_extension: split("/") | last | [scan("\\.[^.]+\\z")][0] // "";
 def legacy_cache_key:
@@ -482,7 +483,7 @@ def update_samples:
   {
     version: "1.7.0", dotVersion: "1.7.0", underscoreVersion: "1_7_0",
     dashVersion: "1-7-0", cleanVersion: "170", majorVersion: "1",
-    minorVersion: "7", patchVersion: "1", buildVersion: "1",
+    minorVersion: "7", patchVersion: "0", buildVersion: "1",
     preReleaseVersion: "1", matchHead: "1.7.0", matchTail: "-rc"
   } |
   ., (. + {buildVersion: "", preReleaseVersion: "", matchTail: ""});
