@@ -433,6 +433,7 @@ reject build-metadata-tag-mismatch release-full '.version = "1.6.0+build.2" | .a
 reject stable-points-to-hotfix-zip toplevel '.url = "https://getbusbar.com/download/busbar/busbar-1.6.0-hotfix.1-x86_64-pc-windows-msvc.zip"' 'url (top level, no architecture block) references version "1.6.0-hotfix.1" instead of manifest version "1.6.0"'
 accept build-metadata-in-x86-filename release-full '.version = "1.6.0+build.1" | .architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0+build.1/busbar-1.6.0+build.1-x86_64-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-$version-x86_64-pc-windows-msvc.zip"'
 accept build-metadata-with-target-token release-full '.version = "1.6.0+ci-static" | .architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0+ci-static/busbar-1.6.0+ci-static-x86_64-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-$version-x86_64-pc-windows-msvc.zip"'
+reject checkver-replace-lookbehind release-full '.checkver = {"url":"https://getbusbar.com/releases","regex":"(?<=release:)v([0-9.]+)","replace":"$1"}' 'checkver.replace cannot be combined with lookaround assertions in checkver regex'
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||

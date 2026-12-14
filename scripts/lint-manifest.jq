@@ -174,7 +174,9 @@ def check_url($val; $where):
         if length != (unique | length) then "duplicate download destination filename\($where)" else empty end),
       ([$val[] | select(is_https_url) | legacy_cache_key] |
         if length != (unique | length) then "duplicate Scoop legacy cache key\($where)" else empty end),
-      check_fresh_cache_keys($val; $where),
+      (if all($val[]; (is_https_url | not) or ((legacy_cache_key | length) <= 255)) then
+         check_fresh_cache_keys($val; $where)
+       else empty end),
       ($val[] | check_download_url($where))
     end
   else
@@ -608,6 +610,8 @@ def check_replace_references($pattern; $replacement):
     select(test("[^A-Za-z0-9._+-]")) |
     "checkver.replace contains literal characters outside Scoop's version alphabet"),
   (select($pattern | is_regex) |
+    (select($pattern | any(scan("\\[\\^?\\]?(?:\\\\.|[^\\\\\\]])*\\]|\(regex_comment)|\\(\\?(?:<[=!]|[=!])|\\\\."); test("\\A\\(\\?(?:<[=!]|[=!])\\z"))) |
+      "checkver.replace cannot be combined with lookaround assertions in checkver regex"),
     ($pattern | regex_captures) as $groups |
     ([$groups[] | .name | strings] | unique) as $names |
     capture_count($groups; $names) as $numbered |
