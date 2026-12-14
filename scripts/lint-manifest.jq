@@ -247,9 +247,24 @@ def bin_shim_names:
   if type == "string" then path_segments | last | ascii_downcase | sub("\\.exe\\z"; "")
   elif type == "array" then .[1] | strings | ascii_downcase
   else empty end;
+def url_source_filename:
+  split("#")[0] | split("?")[0] | split("/") | last | ascii_downcase;
 def is_non_windows_download:
-  download_filename |
-  test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z");
+  [url_source_filename, download_filename] | any(
+    test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z")
+  );
+def is_wrong_arch_download($where):
+  [url_source_filename, download_filename] | any(
+    if ($where | test("64bit")) then
+      test("(?i)(?:^|[-_.])(?:aarch64|arm64|i[36]86|x86(?![_-]?64))(?:[-_.]|$)")
+    elif ($where | test("arm64")) then
+      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[36]86)(?:[-_.]|$)")
+    elif ($where | test("32bit")) then
+      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|aarch64|arm64)(?:[-_.]|$)")
+    else
+      false
+    end
+  );
 def check_bin_shims($names; $where):
   (if any($names[]; length == 0) then "empty derived bin shim name\($where)"
    else empty end),
@@ -258,7 +273,7 @@ def check_bin_shims($names; $where):
   (if any($names[]; (. + ".shim" | length) > 255) then "bin shim filename exceeds 255 characters\($where)"
    else empty end),
   (if (($file | split("/") | last) == "busbar.json") and
-      (any($names[]; . == "busbar" or . == "busbar.exe") | not) then
+      (any($names[]; . == "busbar") | not) then
     "busbar.json must expose a busbar shim\($where)"
    else empty end);
 def check_bin($val; $where):
@@ -293,6 +308,8 @@ def check_download_contents($url; $bin; $extract_dir; $where):
   select(($urls | length) > 0 and all($urls[]; is_https_url)) |
   ($urls[] | select(is_non_windows_download) |
     "non-Windows download asset\($where): \(. | display)"),
+  ($urls[] | select(is_wrong_arch_download($where)) |
+    "wrong-architecture download asset\($where): \(. | display)"),
   [$urls[] | download_filename] as $filenames |
   ([$filenames[] | select(extractable_filename)] | length) as $extractable |
   (if $extractable == 0 then
