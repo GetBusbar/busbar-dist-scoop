@@ -425,6 +425,14 @@ reject expanded-autoupdate-patch-filename-collision toplevel '
   .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
   .autoupdate.url = ["https://getbusbar.com/a/$version/busbar-$patchVersion.zip", "https://getbusbar.com/b/$version/busbar-0.zip"]
 ' "duplicate download destination filename under autoupdate"
+reject expanded-autoupdate-stable-prerelease-filename-collision toplevel '
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .autoupdate.url = ["https://getbusbar.com/a/$version/busbar-$preReleaseVersion.zip", "https://getbusbar.com/b/$version/busbar-$version.zip"]
+' "duplicate download destination filename under autoupdate"
+# The stable sample fits exactly, while the longer prerelease exceeds the limit.
+reject expanded-autoupdate-oversized-fresh-cache-filename toplevel '
+  .autoupdate.url = "https://getbusbar.com/$version/busbar.7z." + ("a" * 225)
+' "Scoop fresh temporary cache filename exceeds 255 characters under autoupdate"
 reject expanded-autoupdate-reserved-filename toplevel '
   .autoupdate.url = "https://getbusbar.com/$version/COM$majorVersion.zip"
 ' "invalid Windows download destination filename under autoupdate: reserved Windows device name"
@@ -728,6 +736,7 @@ audit-example:
       variables: {timeout: "30s", tags: "nix", example: "back\\slash"}
   script:
     - 'echo "BUSBAR_POOL_SUFFIX: configured"'
+    - 'echo "{&label: value}"'
     - ["echo BUSBAR_POOL_SUFFIX: configured"]
 EOF_YAML
 if ! out=$(sh "$policy" "$work/variable-keywords.yml" 2>&1); then

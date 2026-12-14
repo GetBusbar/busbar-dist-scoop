@@ -480,13 +480,22 @@ def check_update_hash($where):
       end)
   end;
 def update_samples:
+  ("1.7.0", "1.2.3-rc.1") as $version |
+  ($version | split("-")) as $parts |
+  ($parts[0] | split(".")) as $numbers |
+  ($version | capture("(?<matchHead>[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)(?<matchTail>.*)")) +
   {
-    version: "1.7.0", dotVersion: "1.7.0", underscoreVersion: "1_7_0",
-    dashVersion: "1-7-0", cleanVersion: "170", majorVersion: "1",
-    minorVersion: "7", patchVersion: "0", buildVersion: "1",
-    preReleaseVersion: "1", matchHead: "1.7.0", matchTail: "-rc"
-  } |
-  ., (. + {buildVersion: "", preReleaseVersion: "", matchTail: ""});
+    version: $version,
+    dotVersion: ($version | gsub("[._-]"; ".")),
+    underscoreVersion: ($version | gsub("[._-]"; "_")),
+    dashVersion: ($version | gsub("[._-]"; "-")),
+    cleanVersion: ($version | gsub("[._-]"; "")),
+    majorVersion: $numbers[0],
+    minorVersion: ($numbers[1] // ""),
+    patchVersion: ($numbers[2] // ""),
+    buildVersion: ($numbers[3] // ""),
+    preReleaseVersion: $parts[-1]
+  };
 def expand_update_template($sample):
   gsub("\\$(?<key>version|[A-Za-z]+Version|match[A-Za-z0-9_]*)(?![A-Za-z0-9_])";
     $sample[.key] // (if .key | startswith("match") then "1" else "$" + .key end));
@@ -496,6 +505,7 @@ def check_update_downloads($url; $bin; $extract_dir; $where):
   " under \($where)" as $scope |
   [update_samples as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
     check_url($expanded; $scope),
+    ($expanded | check_cache_filename($sample.version; $scope)),
     check_download_contents($expanded; $bin; $extract_dir; $scope)] | unique[];
 def check_update_fields($where; $target; $root; $root_update):
   ($target.url) as $manifest_url |
