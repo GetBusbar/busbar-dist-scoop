@@ -842,6 +842,7 @@ def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $c
     check_url($expanded; $scope),
     ($expanded | check_cache_filename($sample.version; $scope)),
     check_download_contents($expanded; $bin; $extract_dir; $scope),
+    check_url_version($urls | map(gsub("\\$version(?=[A-Za-z])"; "VERSION") | expand_update_template($sample)); $sample.version; $scope),
     check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope))]) | unique[];
 def check_update_fields($where; $target; $root; $root_update; $captures; $current):
   ($target.url) as $manifest_url |
