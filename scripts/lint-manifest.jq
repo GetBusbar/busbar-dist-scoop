@@ -43,20 +43,28 @@ def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
 def download_filename:
   split("/") | last | (split("?")[0] // "") | ascii_downcase;
+def download_urls: if type == "array" then .[] else . end;
+def extractable_filename:
+  test("\\.(zip|msi|whl)\\z|\\.(001|7z|bz(ip)?2?|gz|img|iso|lzma|lzh|nupkg|rar|tar|t[abgpx]z2?|t?zst|xz)(\\.[^0-9.]+)?\\z");
+def cache_extension: split("/") | last | [scan("\\.[^.]+\\z")][0] // "";
 def legacy_cache_key:
   # Scoop checks the legacy cache path using the full URL and .NET's \w.
   gsub("(?:[^\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}.\\-]|[\\x{10000}-\\x{10FFFF}])+"; "_") |
   ascii_downcase;
 def check_download_url($where):
   if is_https_url then
-    download_filename |
+    # Scoop passes the original URL, including any rename fragment, to GetExtension.
+    (cache_extension |
+      select(test("[<>:\"\\\\|?*[:cntrl:]]| \\z")) |
+      "invalid Windows Scoop cache filename extension\($where): \(. | display)"),
+    (download_filename |
     if reserved_device then
       "invalid Windows download destination filename\($where): reserved Windows device name \(. | display)"
     elif test("[^\\x00-\\x7f]") then
       "non-ASCII download destination filename\($where): \(. | display)"
     elif . == "" or length > 255 or test("[. ]\\z|[<>:\"\\\\|?*\\[\\][:cntrl:]]") then
       "invalid Windows download destination filename\($where): \(. | display)"
-    else empty end
+    else empty end)
   else "url\($where) must be an https:// URL: \(. | display)" end;
 def check_url($val; $where):
   if ($val | type) == "string" then
@@ -89,13 +97,17 @@ def check_hash($val; $where):
 def download_count: if type == "array" then length else 1 end;
 def check_cache_filename($version; $where):
   select($version | is_semver) |
-  (if type == "array" then .[] else . end) |
+  download_urls |
   select(is_https_url) |
   ($file | split("/") | last | sub("\\.json$"; "")) as $app |
-  legacy_cache_key |
-  "\($app)#\($version)#\(.).download" |
-  select(length > 255) |
-  "Scoop temporary cache filename exceeds 255 characters\($where)";
+  "\($app)#\($version)#" as $prefix |
+  (legacy_cache_key |
+    select(($prefix + . + ".download" | length) > 255) |
+    "Scoop temporary cache filename exceeds 255 characters\($where)"),
+  (cache_extension |
+    ($prefix + "0000000" + . + ".download") |
+    select((length + ([scan("[\\x{10000}-\\x{10FFFF}]")] | length)) > 255) |
+    "Scoop fresh temporary cache filename exceeds 255 characters\($where)");
 def check_url_hash_pair($o; $where; $version):
   (if ($o | has("url")) and ($o.url != null) and ($o.url != "") then check_url($o.url; $where) else "missing url\($where)" end),
   ($o.url | check_cache_filename($version; $where)),
@@ -165,6 +177,21 @@ def check_bin($val; $where):
   else
     "bin\($where) must be a non-empty string or array"
   end;
+def check_download_contents($url; $bin; $extract_dir; $where):
+  [$url | download_urls] as $urls |
+  select(($urls | length) > 0 and all($urls[]; is_https_url)) |
+  [$urls[] | download_filename] as $filenames |
+  ([$filenames[] | select(extractable_filename)] | length) as $extractable |
+  (if $extractable == 0 then
+    ($bin | if type == "array" then .[] else . end |
+      if type == "array" then .[0] else . end | strings) as $target |
+    select($filenames | index($target | ascii_downcase) == null) |
+    "bin target does not match a download destination filename\($where): \($target | display)"
+  else empty end),
+  (if ($extract_dir | type == "string" or type == "array") and
+      ($extract_dir | download_count) > $extractable then
+    "extract_dir has more entries than extractable downloads\($where)"
+  else empty end);
 def check_extract_field($o; $k; $where; $seg_re):
   if ($o | has($k)) then
     $o[$k] as $v |
@@ -362,6 +389,17 @@ def is_jsonpath:
   ) catch false);
 
 def conflicting_selectors: has("xpath") and (has("jsonpath") or has("jp"));
+def check_replace_references($pattern; $replacement):
+  select($pattern | is_regex) |
+  ($pattern | regex_captures) as $groups |
+  ([$groups[] | .name | strings] | unique) as $names |
+  (([$groups[] | select(.name == null)] | length) + ($names | length)) as $numbered |
+  $replacement |
+  scan("\\$\\$|\\$(?<number>[0-9]+)|\\$\\{(?<braced>\\w+)\\}") |
+  (.[0] // .[1]) | strings | . as $ref |
+  select(if test("\\A[0-9]+\\z") then tonumber > $numbered
+         else $names | index($ref) == null end) |
+  "checkver.replace references nonexistent capture group \($ref | display)";
 def check_checkver:
   if has("checkver") then
     .homepage as $homepage |
@@ -386,6 +424,8 @@ def check_checkver:
         "checkver.replace must be a string"
       elif (.replace | type == "string" and length > 0) and (has("regex") or has("re") | not) then
         "checkver.replace requires regex or re"
+      elif (.replace | type == "string" and length > 0) then
+        check_replace_references(.re // .regex; .replace)
       else empty end)
     elif type == "string" then
       if . == "github" then
@@ -425,6 +465,15 @@ def check_update_hash($where):
         if (.[$key] | is_jsonpath) then empty else "\($where).\($key) must be a valid JSONPath" end
       end)
   end;
+def sample_extract_dir:
+  {
+    version: "1.7.0", dotVersion: "1.7.0", underscoreVersion: "1_7_0",
+    dashVersion: "1-7-0", cleanVersion: "170", majorVersion: "1",
+    minorVersion: "7", patchVersion: "1", buildVersion: "1",
+    preReleaseVersion: "1", matchHead: "1.7.0", matchTail: "-rc"
+  } as $sample |
+  gsub("\\$(?<key>version|[A-Za-z]+Version|match[A-Za-z0-9_]*)(?![A-Za-z0-9_])";
+    $sample[.key] // (if .key | startswith("match") then "1" else "$" + .key end));
 def check_update_fields($where; $target):
   ($target.url) as $manifest_url |
   (if has("url") then
@@ -439,6 +488,9 @@ def check_update_fields($where; $target):
     else empty end)
   else empty end),
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
+  (.extract_dir | download_urls | strings | . as $template | sample_extract_dir |
+    select(. != $template and bad_rel_path("\\A[A-Za-z0-9._$-]+\\z")) |
+    "unsafe path in extract_dir under \($where) after expansion: \(. | display)"),
   (if has("extract_dir") and ($target | has("extract_dir") | not) then
     "extract_dir under \($where) requires extract_dir at the corresponding manifest scope"
   elif has("extract_dir") and
@@ -529,6 +581,8 @@ def check_architecture:
             check_url_hash_pair({url: (if .url == null then $root.url else .url end),
                                  hash: (if .hash == null then $root.hash else .hash end)}; $where; $root.version),
             check_extract_field(.; "extract_dir"; $where; "\\A[A-Za-z0-9._-]+\\z"),
+            check_download_contents(.url // $root.url; .bin // $root.bin;
+                                    .extract_dir // $root.extract_dir; $where),
             (if has("bin") then
                check_bin(.bin; $where)
              elif ($root | has("bin") | not) then "missing bin\($where)"
@@ -560,9 +614,13 @@ def check_manifest:
   check_checkver,
   check_autoupdate,
   (if has("bin") then check_bin(.bin; "") else empty end),
-  (if has("architecture") then check_architecture
+  (if has("architecture") then
+     check_architecture,
+     (select(.architecture | objects | has("32bit") and has("64bit") and has("arm64") | not) |
+       check_download_contents(.url; .bin; .extract_dir; " (top-level defaults)"))
    else
      check_url_hash_pair(.; " (top level, no architecture block)"; .version),
+     check_download_contents(.url; .bin; .extract_dir; " (top level, no architecture block)"),
      (if has("bin") then empty else "missing bin" end)
    end);
 

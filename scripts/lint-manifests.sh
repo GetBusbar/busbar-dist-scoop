@@ -111,6 +111,8 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
           report "nested manifest not allowed"
         elif case $rel in [!a-z0-9]*|*[!a-z0-9._-]*) true ;; *) false ;; esac; then
           report "manifest filename must match [a-z0-9][a-z0-9._-]*.json"
+        elif case ${rel%.json} in *.) true ;; *) false ;; esac; then
+          report "manifest filename stem must not end in a period"
         elif case ${rel%%.*} in con|prn|aux|nul|com[1-9]|lpt[1-9]) true ;; *) false ;; esac; then
           report "reserved Windows device name in manifest filename"
         elif ! [ -f "$path" ] || ! [ -r "$path" ]; then

@@ -101,6 +101,13 @@ accept() {
 cache_url='.url = "https://getbusbar.com/busbar.zip?x=1#/payload.zip"'
 accept max-cache-filename toplevel "$cache_url"' | .version = "1.6.0+" + ("a" * 186)'
 reject oversized-cache-filename toplevel "$cache_url"' | .version = "1.6.0+" + ("a" * 187)' "Scoop temporary cache filename exceeds 255 characters"
+reject cache-extension-query toplevel '.url = "https://getbusbar.com/busbar.zip?source=cdn"' "invalid Windows Scoop cache filename extension"
+accept plain-download-bin toplevel '.url = "https://getbusbar.com/build.exe#/BUSBAR.EXE" | .bin = [["busbar.exe", "busbar"]]'
+reject plain-download-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar-windows.exe" | .bin = "busbar.exe"' "bin target does not match a download destination filename"
+reject inherited-plain-download-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar.exe" | .architecture = {"64bit":{"bin":"different.exe"}}' "bin target does not match a download destination filename under architecture.64bit"
+reject surplus-extract-directories toplevel '.extract_dir = ["docs", "bin"]' "extract_dir has more entries than extractable downloads"
+reject inherited-surplus-extract-directories toplevel '.extract_dir = ["docs", "bin"] | .architecture = {"64bit":{}}' "extract_dir has more entries than extractable downloads under architecture.64bit"
+reject surplus-extract-directories-with-plain-download toplevel '.url = [.url, "https://getbusbar.com/readme.txt"] | .hash = [.hash, .hash] | .extract_dir = ["docs", "bin"]' "extract_dir has more entries than extractable downloads"
 
 escaped_dir=$(printf 'escaped-"\\\n\302\205\342\200\250')
 accept "$escaped_dir/pass" toplevel '.'
@@ -124,6 +131,15 @@ for suffix in '' / // /. /./ /././; do
 done
 expect_fail empty-json "empty manifest file" "$work"
 expect_fail multiple-json "manifest must contain exactly one JSON object" "$work"
+mkdir "$work/trailing-period-stem" "$work/manifest-fifo" || exit 1
+cp "$fx/toplevel/busbar.json" "$work/trailing-period-stem/busbar..json" || exit 1
+if out=$(sh "$lint" "$work/trailing-period-stem" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "$work/trailing-period-stem/busbar..json: manifest filename stem must not end in a period"; then
+  echo "FAIL: manifest filename stem with a trailing period must be refused: $out"
+  fail=1
+fi
+mkfifo "$work/manifest-fifo/busbar.json" || exit 1
+expect_fail manifest-fifo "manifest must be a readable regular file" "$work"
 mkdir "$work/oversized-manifest" "$work/broken-jq" || exit 1
 dd if=/dev/zero of="$work/oversized-manifest/busbar.json" bs=1048577 count=1 2>/dev/null || exit 1
 expect_fail oversized-manifest "manifest exceeds maximum size of 1048576 bytes" "$work"
@@ -306,6 +322,10 @@ reject checkver-replace-without-regex release-full '.checkver.replace = "$1"' "c
 reject checkver-object-no-capture release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)"' "checkver.re must be a valid version extractor"
 reject checkver-object-empty-replace release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)" | .checkver.replace = ""' "checkver.re must be a valid version extractor"
 accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver.regex = "[0-9.]+" | .checkver.replace = "$0"'
+reject checkver-absent-replacement-group release-full '.checkver.regex = "(?:v)([0-9.]+)(?= )" | .checkver.replace = "$2"' "checkver.replace references nonexistent capture group"
+reject checkver-absent-named-replacement-group release-full '.checkver.regex = "(?<version>[0-9.]+)" | .checkver.replace = "${missing}"' "checkver.replace references nonexistent capture group"
+reject checkver-effective-replacement-regex release-full '.checkver.regex = "(a)(b)" | .checkver.re = "(a)" | .checkver.replace = "${2}"' "checkver.replace references nonexistent capture group"
+accept checkver-replacement-groups release-full '.checkver.regex = "(?i:v)(?<version>[0-9.]+)([a-z])" | .checkver.replace = "$1${2}${version}$$3$0$&$`$\u0027$+$_"'
 accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/rss/channel/item[1]/title"'
 accept xpath-absolute-version release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version"'
 accept xpath-root-in-predicate release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version[/]"'
@@ -415,6 +435,7 @@ accept update-hash-find release-full '.autoupdate.architecture["64bit"].hash.fin
 reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
+reject reserved-expanded-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "COM$majorVersion"' "unsafe path in extract_dir under autoupdate after expansion"
 reject root-update-extract-with-override release-full '.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
 accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"'
 arch_update_extract_with_root='.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-win-$version"'
@@ -751,6 +772,21 @@ audit-example:
   tags: *shared_runners
 EOF_YAML
 expect_policy_fail "$work/alias-tags.yml" "unprotected runner tag nix"
+cat "$ci/allowed-tags.yml" > "$work/duplicate-scalar-anchor.yml" || exit 1
+cat >> "$work/duplicate-scalar-anchor.yml" <<'EOF_YAML'
+.original-runner: &runner nix
+.audit-runners: &audit_runners [*runner]
+.replacement-runner: &runner nix-protected
+audit-example:
+  timeout: 3h
+  tags: *audit_runners
+EOF_YAML
+expect_policy_fail "$work/duplicate-scalar-anchor.yml" "duplicate YAML anchor &runner"
+cp "$ci/allowed-tags.yml" "$work/config=review.yml" || exit 1
+if ! out=$(cd "$work" && sh "$policy" config=review.yml 2>&1); then
+  echo "FAIL: CI policy must read a relative filename containing an equals sign: $out"
+  fail=1
+fi
 policy_job flow-anchor-redefinition "YAML anchors are unsupported in this position" <<'EOF_YAML'
   timeout: 3h
   script: echo comma,'
@@ -819,6 +855,7 @@ cat > "$work/mock-bin/curl" <<'EOF_CURL'
 #!/bin/sh
 limit=
 proto=
+max_time=
 url=
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --max-filesize ]; then
@@ -828,6 +865,10 @@ while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] && [ "$2" = '=https' ] || exit 2
     proto=$2
     shift
+  elif [ "$1" = --max-time ]; then
+    [ "$#" -ge 2 ] && [ "$2" = 120 ] || exit 2
+    max_time=$2
+    shift
   elif [ "$#" -eq 1 ]; then
     url=$1
   fi
@@ -835,6 +876,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$limit" = 20971520 ] || exit 2
 [ "$proto" = '=https' ] || exit 2
+[ "$max_time" = 120 ] || exit 2
 [ "$url" = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$EXPECTED_ASSET" ] || exit 2
 case "$DOWNLOAD_CASE" in
   oversized) head -c "$((limit + 4096))" /dev/zero ;;
