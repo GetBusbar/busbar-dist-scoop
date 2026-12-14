@@ -3,6 +3,7 @@
 # use block form. Tag sequences may use flow form, block form, or anchors.
 set -eu
 file=${1:-.gitlab-ci.yml}
+case $file in /*) ;; *) file=./$file ;; esac
 LC_ALL=C awk '
   function trim(s) {
     sub(/^[[:space:]]+/, "", s)
@@ -130,8 +131,10 @@ LC_ALL=C awk '
   }
   function track_anchor(name) {
     if (!inside_flow) tracked_anchor = 1
-    delete scalar[name]
-    delete sequence[name]
+    if (defined_anchor[name]++) {
+      report(NR, "duplicate YAML anchor &" name)
+      exit 1
+    }
   }
   function check_tag(s, line,    name) {
     s = trim(s)
