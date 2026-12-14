@@ -43,6 +43,8 @@ LC_ALL=C awk '
       c = substr(s, i, 1)
       if (!flow_quote && flow_key_start[flow_depth] && c !~ /[[:space:]]/) {
         flow_key_start[flow_depth] = 0
+        if (flow_map[flow_depth] && substr(s, i) ~ /^\?([[:space:],{}\[\]]|$)/)
+          report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
         if (!approved_suffix &&
             substr(s, i) ~ /^(BUSBAR_POOL_SUFFIX[[:space:]]*:([[:space:],{}\[\]]|$)|("BUSBAR_POOL_SUFFIX"|\047BUSBAR_POOL_SUFFIX\047)[[:space:]]*:)/)
           report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
