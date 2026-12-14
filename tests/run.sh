@@ -399,14 +399,19 @@ reject linux-tarball-release release-full '.architecture["64bit"].url = "https:/
 reject macos-zip-release release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-apple-darwin.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-aarch64-apple-darwin.zip"' "non-Windows download asset"
 reject macos-fragment-rename release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-apple-darwin.zip#/busbar.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-aarch64-apple-darwin.zip#/busbar.zip"' "non-Windows download asset"
 reject arm64-under-64bit release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-aarch64-pc-windows-msvc.zip"' "wrong-architecture download asset"
+reject arm64-toplevel toplevel '.url = "https://getbusbar.com/download/busbar/1.6.0/busbar-1.6.0-aarch64-pc-windows-msvc.zip"' "wrong-architecture download asset"
+reject i586-under-64bit release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-i586-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-i586-pc-windows-msvc.zip"' "wrong-architecture download asset"
+reject unexpanded-placeholder-url release-full '.architecture["64bit"].url = .autoupdate.architecture["64bit"].url' "url under architecture.64bit contains an unexpanded placeholder"
+reject unapproved-download-host toplevel '.url = "https://127.0.0.1/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||
   ! printf '%s\n' "$out" | grep -Fq "populated bucket must contain busbar.json"; then
   echo "FAIL: populated bucket without busbar.json must be refused: $out"
   fail=1
+else
+  echo "ok: populated bucket without busbar.json refused"
 fi
-echo "ok: populated bucket without busbar.json refused"
 accept checkver-regex-comment toplevel '.checkver = "v([0-9.]+)(?# a++)"'
 reject checkver-string-case-collision toplevel '.checkver = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
 reject checkver-object-case-collision release-full 'del(.checkver.jsonpath) | .checkver.regex = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
