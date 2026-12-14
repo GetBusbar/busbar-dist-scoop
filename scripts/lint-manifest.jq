@@ -335,10 +335,13 @@ def has_oniguruma_syntax:
   "\\[:\\^?[A-Za-z]+:\\]" as $posix_class |
   "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
   "\\(\\?~" as $absent_group |
+  # .NET treats `(?<a-b>...)` and `(?'a-b'...)` as balancing groups requiring a defined `b`,
+  # and rejects Python/Oniguruma `(?P<name>...)` / `(?P=name)` syntax.
+  "\\(\\?(?:<(?![=!])[^>]*-[^>]*>|'[^']*-[^']*'|P[<=])" as $non_dotnet_group |
   # Consume escapes, classes, and comments before checking group and quantifier syntax.
-  any(scan("\($escape)|\\[\\^?\\]?(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\(regex_comment)|\($possessive)|\($absent_group)");
+  any(scan("\($escape)|\\[\\^?\\]?(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\(regex_comment)|\($possessive)|\($absent_group)|\($non_dotnet_group)");
     (test($word_escape) and (test("\\A\($allowed_escape)\\z") | not)) or
-    test("\\A(?:\($possessive)|\($absent_group))\\z") or
+    test("\\A(?:\($possessive)|\($absent_group)|\($non_dotnet_group))\\z") or
     (startswith("[") and any(scan("\($escape)|\($posix_class)");
       (test($word_escape) and (test("\\A\($class_escape)\\z") | not)) or
       test("\\A\($posix_class)\\z"))));
