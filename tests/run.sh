@@ -114,6 +114,7 @@ reject system-bin-alias toplevel '.bin = [["busbar.exe", "sh"]]' "disallowed sys
 reject system-bin-alias-extension toplevel '.bin = [["busbar.exe", "PowerShell.EXE"]]' "disallowed system executable in bin alias"
 accept plain-download-bin toplevel '.url = "https://getbusbar.com/build.exe#/BUSBAR.EXE" | .bin = [["busbar.exe", "busbar"]]'
 reject plain-download-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar-windows.exe" | .bin = "busbar.exe"' "bin target does not match a download destination filename"
+reject archive-suffix-exe-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar.tar.exe" | .bin = "busbar.exe"' "bin target does not match a download destination filename"
 reject inherited-plain-download-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar.exe" | .architecture = {"64bit":{"bin":"different.exe"}}' "bin target does not match a download destination filename under architecture.64bit"
 reject surplus-extract-directories toplevel '.extract_dir = ["docs", "bin"]' "extract_dir has more entries than extractable downloads"
 reject inherited-surplus-extract-directories toplevel '.extract_dir = ["docs", "bin"] | .architecture = {"64bit":{}}' "extract_dir has more entries than extractable downloads under architecture.64bit"
@@ -153,6 +154,9 @@ expect_fail manifest-fifo "manifest must be a readable regular file" "$work"
 mkdir "$work/oversized-manifest" "$work/broken-jq" || exit 1
 dd if=/dev/zero of="$work/oversized-manifest/busbar.json" bs=1048577 count=1 2>/dev/null || exit 1
 expect_fail oversized-manifest "manifest exceeds maximum size of 1048576 bytes" "$work"
+mkdir "$work/nul-manifest" || exit 1
+printf '{"valid":true}\000bad' > "$work/nul-manifest/busbar.json" || exit 1
+expect_fail nul-manifest "manifest contains NUL byte" "$work"
 fixture snapshot-manifest toplevel '.'
 mkdir "$work/snapshot-bin" || exit 1
 cat > "$work/snapshot-bin/wc" <<'EOF_WC'
@@ -172,6 +176,12 @@ chmod +x "$work/broken-jq/jq" || exit 1
 if out=$(PATH="$work/broken-jq:$PATH" sh "$lint" "$fx/empty" 2>&1) ||
   ! printf '%s\n' "$out" | grep -Fxq "FAIL: jq could not execute manifest lint setup"; then
   echo "FAIL: empty bucket must reject a broken jq: $out"
+  fail=1
+fi
+printf '#!/bin/sh\nprintf "jq-1.6\\n"\n' > "$work/broken-jq/jq" || exit 1
+if out=$(PATH="$work/broken-jq:$PATH" sh "$lint" "$fx/empty" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq "FAIL: jq 1.7 or newer is required (found jq-1.6)"; then
+  echo "FAIL: empty bucket must reject jq older than 1.7: $out"
   fail=1
 fi
 for valid in first last; do
@@ -410,6 +420,10 @@ accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/READ
 reject expanded-autoupdate-duplicate-filename toplevel '
   .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
   .autoupdate.url = ["https://getbusbar.com/a/$version.zip", "https://getbusbar.com/b/$version/$dotVersion.zip"]
+' "duplicate download destination filename under autoupdate"
+reject expanded-autoupdate-patch-filename-collision toplevel '
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .autoupdate.url = ["https://getbusbar.com/a/$version/busbar-$patchVersion.zip", "https://getbusbar.com/b/$version/busbar-0.zip"]
 ' "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-reserved-filename toplevel '
   .autoupdate.url = "https://getbusbar.com/$version/COM$majorVersion.zip"
@@ -829,6 +843,20 @@ if ! out=$(cd "$work" && sh "$policy" config=review.yml 2>&1); then
   echo "FAIL: CI policy must read a relative filename containing an equals sign: $out"
   fail=1
 fi
+{
+  cat "$ci/allowed-tags.yml"
+  cat <<'EOF_YAML'
+
+audit-example:
+  timeout: 3h
+  tags: [busbar]
+  script: echo left &echo right
+EOF_YAML
+} > "$work/plain-scalar-ampersand.yml" || exit 1
+if ! out=$(sh "$policy" "$work/plain-scalar-ampersand.yml" 2>&1); then
+  echo "FAIL: CI policy must accept an ampersand inside a plain scalar: $out"
+  fail=1
+fi
 policy_job flow-anchor-redefinition "YAML anchors are unsupported in this position" <<'EOF_YAML'
   timeout: 3h
   script: echo comma,'
@@ -900,6 +928,7 @@ shift
 limit=
 proto=
 max_time=
+location=
 url=
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --max-filesize ]; then
@@ -913,14 +942,22 @@ while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] && [ "$2" = 120 ] || exit 2
     max_time=$2
     shift
+  elif [ "$1" = --location ]; then
+    location=1
   elif [ "$#" -eq 1 ]; then
     url=$1
+  else
+    case $1 in
+      --*) ;;
+      -*L*) location=1 ;;
+    esac
   fi
   shift
 done
 [ "$limit" = 20971520 ] || exit 2
 [ "$proto" = '=https' ] || exit 2
 [ "$max_time" = 120 ] || exit 2
+[ "$location" = 1 ] || exit 2
 [ "$url" = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$EXPECTED_ASSET" ] || exit 2
 case "$DOWNLOAD_CASE" in
   oversized) head -c "$((limit + 4096))" /dev/zero ;;

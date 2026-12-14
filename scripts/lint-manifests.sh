@@ -22,6 +22,13 @@ fi
 dir=${1:-bucket}
 jq_failed() { echo "FAIL: jq could not execute manifest lint setup" >&2; exit 1; }
 jq_version=$(jq --version) || jq_failed
+if ! printf '%s\n' "$jq_version" | LC_ALL=C awk -F '[-.]' '
+  /^jq-[0-9]+\.[0-9]+([.-]|$)/ && ($2 > 1 || ($2 == 1 && $3 >= 7)) { supported = 1 }
+  END { exit !supported }
+'; then
+  printf 'FAIL: jq 1.7 or newer is required (found %s)\n' "$jq_version" >&2
+  exit 1
+fi
 max_bytes=1048576
 display_filter='$path | @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
   if .control == "\u2028" then "\\u2028"
@@ -123,6 +130,8 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
           report "could not measure manifest size"
         elif [ "$bytes" -gt "$max_bytes" ]; then
           report "manifest exceeds maximum size of $max_bytes bytes"
+        elif [ "$(tr -d "\000" < "$snap" | wc -c)" != "$bytes" ]; then
+          report "manifest contains NUL byte"
         else
           jq -ers --arg file "$f" -f "$filter" -- "$snap" >&3 2>/dev/null
           case $? in

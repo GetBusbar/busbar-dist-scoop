@@ -106,7 +106,11 @@ LC_ALL=C awk '
         anchor_quote = c
         anchor_quote_indent = indent
       }
-      else if (c == "&" && (boundary || before ~ /[[:space:]:]/) &&
+      else if (boundary && c == "!" &&
+               match(substr(s, i), /^(!<[^>]+>|![^[:space:],{}\[\]]*)/)) {
+        i += RLENGTH - 1
+      }
+      else if (boundary && c == "&" &&
                after != "" && after !~ /[[:space:],{}\[\]]/) {
         count++
         boundary = 1
