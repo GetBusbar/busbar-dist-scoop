@@ -411,7 +411,7 @@ def xpath_expr:
       (.[1] == "(" and .[0] == "node") as $any_node |
       (($axis == "self" or $axis == "descendant-or-self") and $any_node) as $preserves_node |
       (if $axis == "self" then
-         if $any_node then $prev_depth else (if $prev_depth > 1 then $prev_depth else 1 end) end
+         $prev_depth
        elif $axis == "parent" then
          if $any_node then (if $prev_depth > 0 then $prev_depth - 1 else 0 end)
          else (if $prev_depth > 2 then $prev_depth - 1 else 1 end) end

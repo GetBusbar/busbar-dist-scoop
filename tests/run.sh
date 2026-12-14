@@ -448,11 +448,13 @@ accept xpath-absolute-version release-full 'del(.checkver.jsonpath) | .checkver.
 accept xpath-root-in-predicate release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version[/]"'
 reject xpath-document-root release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/"' "checkver.xpath must be a valid version extractor"
 for xpath in "." "./." "(. )" "/./." "self::node()" "/self::node()" "./self::node()" "self::node()/." \
+  "self::version" "/self::version" "self::*" \
   "/release/.." "/release/parent::node()" "//release/.." "/release/version/../.." \
   "/release/version/ancestor::node()" "/release/version/ancestor-or-self::node()" \
   "(/release)/.." "/release/version | /release/.."; do
   reject xpath-document-self release-full "del(.checkver.jsonpath) | .checkver.xpath = \"$xpath\"" "checkver.xpath must be a valid version extractor"
 done
+accept xpath-element-self-named release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version/self::version"'
 accept xpath-element-parent release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/.."'
 accept xpath-element-parent-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/parent::node()"'
 accept xpath-element-parent-descend release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/../release/version"'
@@ -887,6 +889,11 @@ multiline-example:
   tags: [busbar]
   artifacts: { paths: ["logs/build
     retry: notes.txt"] }
+
+plain-apostrophe-flow:
+  artifacts: { paths: [logs/team's-build.log] }
+  timeout: 3h
+  tags: [busbar]
 EOF_YAML
 if ! out=$(sh "$policy" "$work/quoted-flow-value.yml" 2>&1); then
   echo "FAIL: CI policy must accept quoted flow values containing policy keywords: $out"
@@ -1629,11 +1636,21 @@ if ! PATH="$work/signal-bin:$PATH" TMPDIR="$work/snapshots" SIGNAL_TEST="$work" 
       my $pid = fork();
       defined $pid or die "fork: $!";
       if (!$pid) { exec @ARGV or die "exec: $!"; }
-      $SIG{ALRM} = sub { die "linter did not cancel validation promptly\n"; };
+      my $reaped = 0;
+      $SIG{ALRM} = sub {
+        if (!$reaped) {
+          kill "TERM", $pid;
+          waitpid($pid, 0);
+          $reaped = 1;
+        }
+        die "linter did not cancel validation promptly\n";
+      };
       alarm 5;
       select undef, undef, undef, 0.02 until -f "$ENV{SIGNAL_TEST}/ready";
       kill "TERM", $pid or die "could not signal the linter: $!";
-      waitpid($pid, 0) == $pid && $? == 256 or die "expected lint exit status 1\n";
+      my $wp = waitpid($pid, 0);
+      $reaped = 1 if $wp == $pid;
+      $wp == $pid && $? == 256 or die "expected lint exit status 1\n";
       select undef, undef, undef, 0.02 until -f "$ENV{SIGNAL_TEST}/terminated";
       opendir(my $snapshots, $ENV{TMPDIR}) or die "opendir: $!";
       grep { $_ ne "." && $_ ne ".." } readdir($snapshots) and die "snapshot leaked\n";
@@ -1662,6 +1679,22 @@ if [ ! -f "$work/pinned-bucket.moved/busbar.json" ]; then
   echo "FAIL: bucket rename regression did not move the directory"
   fail=1
 fi
+
+# Removing an enumerated manifest after collision checks must fail validation.
+mkdir "$work/vanishing-bucket" "$work/vanish-bin" || exit 1
+cp "$valid/busbar.json" "$work/vanishing-bucket/busbar.json" || exit 1
+printf '{invalid' > "$work/vanishing-bucket/extra.json" || exit 1
+cat > "$work/vanish-bin/jq" <<'EOF_VANISH_JQ'
+#!/bin/sh
+if [ "$#" -eq 5 ] && [ "$1" = -nr ] && [ "$3" = path ] && [ "$4" = extra.json ]; then
+  rm -f "$VANISH_BUCKET/extra.json" || exit 1
+fi
+exec "$REAL_JQ" "$@"
+EOF_VANISH_JQ
+chmod +x "$work/vanish-bin/jq" || exit 1
+expect_lint_output 1 "$work/vanishing-bucket/extra.json: manifest must be a readable regular file" \
+  env PATH="$work/vanish-bin:$PATH" REAL_JQ="$(command -v jq)" VANISH_BUCKET="$work/vanishing-bucket" \
+  sh "$lint" --require-manifests "$work/vanishing-bucket"
 
 reject top-level-fallback-missing-bin release-full '
   .url = .architecture."64bit".url |

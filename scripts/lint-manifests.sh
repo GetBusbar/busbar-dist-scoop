@@ -178,8 +178,13 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
   fail=0
   found=
 
-  # Reuse one enumeration for collision checks and validation.
-  set -- ./* ./.[!.]* ./..?*
+  # Enumerate existing entries once so collision checks and validation inspect
+  # the same set and a manifest removed after enumeration fails loudly.
+  set --
+  for candidate in ./* ./.[!.]* ./..?*; do
+    [ -e "$candidate" ] || [ -L "$candidate" ] || continue
+    set -- "$@" "$candidate"
+  done
   names=$(
     for path do
       case $path in
@@ -222,7 +227,6 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
     return 1
   }
   for path do
-    [ -e "$path" ] || [ -L "$path" ] || continue
     rel=${path#./}
     f=${dir%/}/$rel
     case $rel in

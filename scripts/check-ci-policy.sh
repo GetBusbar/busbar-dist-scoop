@@ -59,22 +59,40 @@ LC_ALL=C awk '
         report(NR, "escaped YAML keys are unsupported")
       if (flow_quote) {
         if (flow_quote == dq && c == "\\") i++
+        else if (flow_quote == sq && c == sq && substr(s, i + 1, 1) == sq) i++
         else if (c == flow_quote) flow_quote = ""
-      } else if (c == sq || c == dq) {
+      } else if (c ~ /[[:space:]]/) {
+        continue
+      } else if (flow_node_start[flow_depth] && (c == sq || c == dq)) {
         flow_quote = c
+        flow_node_start[flow_depth] = 0
+      } else if (flow_node_start[flow_depth] && c == "!" &&
+                 match(substr(s, i), /^(!<[^>]+>|![^[:space:],{}\[\]]*)/)) {
+        i += RLENGTH - 1
+      } else if (flow_node_start[flow_depth] && c == "&" &&
+                 substr(s, i + 1, 1) != "" && substr(s, i + 1, 1) !~ /[[:space:],{}\[\]]/) {
+        if (match(substr(s, i + 1), /[[:space:],{}\[\]]/)) i += RSTART - 1
+        else break
       } else if (c == "{" || c == "[") {
+        if (flow_depth > 0) flow_node_start[flow_depth] = 0
         flow_map[++flow_depth] = (c == "{")
         flow_key_start[flow_depth] = 1
         flow_key[flow_depth] = flow_map[flow_depth]
+        flow_node_start[flow_depth] = 1
       } else if (c == "}" || c == "]") {
         if (--flow_depth == 0) return
+        flow_node_start[flow_depth] = 0
       } else if (c == ",") {
         flow_key_start[flow_depth] = 1
         flow_key[flow_depth] = flow_map[flow_depth]
+        flow_node_start[flow_depth] = 1
       } else if (c == ":" && (substr(s, i + 1, 1) ~ /[[:space:],{}\[\]]/ ||
                              substr(s, i + 1, 1) == "" || substr(s, i - 1, 1) == dq ||
                              substr(s, i - 1, 1) == sq)) {
         flow_key[flow_depth] = 0
+        flow_node_start[flow_depth] = 1
+      } else {
+        flow_node_start[flow_depth] = 0
       }
     }
   }
