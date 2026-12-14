@@ -247,12 +247,19 @@ def bin_shim_names:
   if type == "string" then path_segments | last | ascii_downcase | sub("\\.exe\\z"; "")
   elif type == "array" then .[1] | strings | ascii_downcase
   else empty end;
+def is_non_windows_download:
+  download_filename |
+  test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z");
 def check_bin_shims($names; $where):
   (if any($names[]; length == 0) then "empty derived bin shim name\($where)"
    else empty end),
   (if ($names | length) != ($names | unique | length) then "duplicate bin shim name\($where)"
    else empty end),
   (if any($names[]; (. + ".shim" | length) > 255) then "bin shim filename exceeds 255 characters\($where)"
+   else empty end),
+  (if (($file | split("/") | last) == "busbar.json") and
+      (any($names[]; . == "busbar" or . == "busbar.exe") | not) then
+    "busbar.json must expose a busbar shim\($where)"
    else empty end);
 def check_bin($val; $where):
   if ($val | type) == "string" then
@@ -284,6 +291,8 @@ def bin_targets:
 def check_download_contents($url; $bin; $extract_dir; $where):
   [$url | download_urls] as $urls |
   select(($urls | length) > 0 and all($urls[]; is_https_url)) |
+  ($urls[] | select(is_non_windows_download) |
+    "non-Windows download asset\($where): \(. | display)"),
   [$urls[] | download_filename] as $filenames |
   ([$filenames[] | select(extractable_filename)] | length) as $extractable |
   (if $extractable == 0 then
