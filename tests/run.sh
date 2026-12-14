@@ -160,6 +160,52 @@ for suffix in '' / // /. /./ /././; do
 done
 expect_fail empty-json "empty manifest file" "$work"
 expect_fail multiple-json "manifest must contain exactly one JSON object" "$work"
+
+# Preserve raw tokens and duplicate keys by editing the text before jq reads it.
+raw_manifest() {
+  mkdir -p "$work/$1" &&
+    sed "$3" "$fx/$2/busbar.json" > "$work/$1/busbar.json" || exit 1
+}
+raw_manifest overwritten-nan toplevel '1a\
+  "notes": nan, "notes": "Release notes",
+'
+expect_fail overwritten-nan "not valid JSON" "$work"
+raw_manifest duplicate-root-key toplevel '/"description":/c\
+  "description": "a", "description": "b",
+'
+expect_fail duplicate-root-key "not valid JSON: duplicate object key" "$work"
+raw_manifest duplicate-arch-key release-full '/"64bit": {/a\
+      "extract_dir": "a", "extract_dir": "b",
+'
+expect_fail duplicate-arch-key "not valid JSON: duplicate object key" "$work"
+raw_manifest duplicate-container-key toplevel '1a\
+  "notes": {"item": []}, "notes": "Release notes",
+'
+expect_fail duplicate-container-key "not valid JSON: duplicate object key" "$work"
+for literal in Infinity -Infinity NaN -NaN nan -nan inf +1 01 1. .1; do
+  raw_manifest "invalid-json-number-$literal" toplevel "1a\\
+  \"notes\": [\"release\", $literal],
+"
+  expect_fail "invalid-json-number-$literal" "not valid JSON" "$work"
+done
+raw_manifest missing-json-comma toplevel '1a\
+  "notes": [{} []],
+'
+expect_fail missing-json-comma "not valid JSON" "$work"
+accept sibling-json-objects release-full '
+  .architecture.arm64 = .architecture["64bit"] |
+  .autoupdate.architecture.arm64 = .autoupdate.architecture["64bit"] |
+  .notes = ["Infinity and nan are valid text", "a quote: \" and a backslash: \\"]
+'
+# The manifest schema has no arrays of objects, so test the stream check directly.
+if printf '%s\n' '[{"entry":{"key":1}},{"entry":{"key":2}}, {}, {"entry":[]}]' |
+    jq -n --stream -e -f "$root/scripts/check-strict-json.jq" >/dev/null; then
+  echo "ok: strict JSON allows shared keys in sibling array objects"
+else
+  echo "FAIL: strict JSON must allow shared keys in sibling array objects"
+  fail=1
+fi
+
 mkdir "$work/trailing-period-stem" || exit 1
 cp "$fx/toplevel/busbar.json" "$work/trailing-period-stem/busbar..json" || exit 1
 if out=$(sh "$lint" "$work/trailing-period-stem" 2>&1) ||
@@ -636,7 +682,21 @@ reject update-hash-mode-missing-jsonpath release-full '.autoupdate.architecture[
 accept update-hash-mode-with-jp release-full '.autoupdate.hash |= . + {mode: "json", jp: "$.sha256"}'
 accept update-hash-mode-overridden-by-xpath release-full '.autoupdate.hash |= . + {mode: "json", xpath: "//sha256"}'
 accept update-hash-mode-overridden-by-jsonpath release-full '.autoupdate.hash |= . + {mode: "xpath", jsonpath: "$.sha256"}'
-accept update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets[?(@.name == \u0027$basename\u0027)].sha256"'
+for selector in jsonpath jp; do
+  basename_selector=".autoupdate.hash.$selector"' = "$.assets[?(@.name == \u0027$basename\u0027)].sha256"'
+  accept "update-hash-$selector" release-full "$basename_selector"
+  reject "update-hash-expanded-invalid-$selector" release-full '
+    .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/O%27Brien.zip" |
+  '"$basename_selector" "autoupdate.hash.$selector must be a valid JSONPath after expansion"
+  reject "update-hash-unresolved-$selector" release-full \
+    ".autoupdate.hash.$selector"' = "$.assets[?(@.name == \u0027$unknown\u0027)].sha256"' \
+    "autoupdate.hash.$selector must be a valid JSONPath after expansion with no unresolved placeholders"
+  reject "update-hash-no-download-$selector" release-full \
+    'del(.autoupdate.architecture["64bit"].url) | '"$basename_selector" \
+    "autoupdate.hash.$selector must be a valid JSONPath after expansion with no unresolved placeholders"
+  accept "update-hash-templated-index-$selector" release-full \
+    ".autoupdate.hash.$selector"' = "$.assets[$majorVersion].sha256"'
+done
 reject invalid-update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets["' "autoupdate.hash.jsonpath must be a valid JSONPath"
 reject invalid-update-hash-jp release-full '.autoupdate.architecture["64bit"].hash.jp = "$."' "autoupdate.architecture.64bit.hash.jp must be a valid JSONPath"
 accept update-hash-xpath release-full '.autoupdate.hash.xpath = "//asset[@name=\"$basename\"]/sha256"'
@@ -1249,6 +1309,9 @@ printf '%s\n' "$MOCK_PLATFORM"
 EOF_UNAME
 cat > "$work/mock-bin/curl" <<'EOF_CURL'
 #!/bin/sh
+if [ -n "${CURL_MARKER:-}" ]; then
+  : > "$CURL_MARKER" || exit 2
+fi
 [ "$#" -gt 0 ] && [ "$1" = -q ] || exit 2
 shift
 limit=
@@ -1369,6 +1432,19 @@ for platform in 'Darwin arm64' 'Darwin x86_64' 'Linux aarch64' 'Linux x86_64'; d
   fi
 done
 
+mkdir "$work/unsupported-platform" || exit 1
+if out=$(PATH="$work/mock-bin:$PATH" MOCK_PLATFORM='FreeBSD amd64' DOWNLOAD_CASE=complete \
+    CURL_MARKER="$work/unsupported-platform/curl-called" \
+    sh "$root/scripts/fetch-jq.sh" "$work/unsupported-platform" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fxq 'No jq release pin for FreeBSD amd64' ||
+  [ -e "$work/unsupported-platform/curl-called" ] ||
+  [ -e "$work/unsupported-platform/jq" ] || [ -L "$work/unsupported-platform/jq" ]; then
+  echo "FAIL: jq bootstrap must refuse FreeBSD amd64 before curl or installation: $out"
+  fail=1
+else
+  echo "ok: jq bootstrap refuses FreeBSD amd64 before curl or installation"
+fi
+
 mkdir "$work/shasum-bin" "$work/shasum-download" || exit 1
 for utility in awk chmod head mv rm; do
   utility_path=$(command -v "$utility") || exit 1
@@ -1478,6 +1554,7 @@ expect_lint_output 1 "$work/fifo/busbar.json: manifest must be a readable regula
     exit($? & 127 ? 2 : $? >> 8);
   ' -- sh "$lint" "$work/fifo"
 cp "$lint" "$work/jq-error/lint-manifests.sh" || exit 1
+cp "$root/scripts/check-strict-json.jq" "$work/jq-error/" || exit 1
 {
   cat "$root/scripts/lint-manifest.jq" &&
   printf '\n| halt_error(6)\n'
