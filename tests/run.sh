@@ -269,6 +269,9 @@ reject checkver-url release-full '.checkver = .checkver.url' "checkver regex mus
 reject checkver-empty release-full '.checkver = " "' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-invalid-regex release-full '.checkver = "["' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-oniguruma-escape toplevel '.checkver = "v\\K([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+reject checkver-oniguruma-absent-group toplevel '.checkver = "(?~x)([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+accept checkver-literal-absent-group-marker toplevel '.checkver = "[(?~]([0-9.]+)"'
+accept checkver-absent-group-marker-after-class-bracket toplevel '.checkver = "[](?~]([0-9.]+)"'
 reject checkver-oniguruma-subexpression toplevel '.checkver = "(\\d+)\\g<1>"' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-possessive toplevel '.checkver = "v([0-9.]++)"' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-posix-class toplevel '.checkver = "v([[:alpha:]]+)"' "checkver string must be a non-empty regex or github shorthand"
@@ -285,7 +288,7 @@ reject checkver-object-no-capture release-full 'del(.checkver.jsonpath) | .check
 reject checkver-object-empty-replace release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)" | .checkver.replace = ""' "checkver.re must be a valid version extractor"
 accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver.regex = "[0-9.]+" | .checkver.replace = "$0"'
 accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/rss/channel/item[1]/title"'
-accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@stable=\"true\"]/version/text()"'
+accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@stable=\"true\"]/version"'
 accept xpath-tag release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//tag[1]"'
 accept xpath-union release-full 'del(.checkver.jsonpath) | .checkver.xpath = "(//a | //b)[1]"'
 accept xpath-predicate-union release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@a | @b]/version"'
@@ -294,6 +297,14 @@ accept jsonpath-regex-postprocess release-full '.checkver.regex = "v([0-9.]+)"'
 reject checkver-conflicting-selectors release-full '.checkver.xpath = "//version"' "checkver cannot combine JSONPath and XPath"
 accept xpath-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//child::ns:release[contains(@name, \"[]()\") and position() <= 2]/@version"'
 accept xpath-nested-functions release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[local-name() = concat(substring(@name, 1, 2), string(), \"x\")]/version"'
+accept xpath-nodeset-arguments release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[count(version/text()) = 1 and name(version) = \"version\"]/version"'
+for xpath in '//release[count(1)]/version' '//release[sum(1)]/version' \
+  '//release[name(1)]/version' '//release[namespace-uri(1)]/version' '//release[local-name(1)]/version' \
+  '//release[last(1)]/version' '//release[position(1)]/version' '/version/text()' \
+  '(/version/text())[1]' '/version | /version/text()'; do
+  reject invalid-xpath-result release-full "del(.checkver.jsonpath) | .checkver.xpath = $(jq -n --arg xpath "$xpath" '$xpath')" \
+    "checkver.xpath must be a valid version extractor"
+done
 for xpath in '//tag[1' '//tag]' 'string(//tag' 'string(//tag[1])' '1 + 2' '//tag)' '//tag[@name="release]' \
     '//tag[]' '//tag/' '//tag//' '//tag[1 and]' '//tag !=' '//tag |' \
     '//child:::tag' '//bogus::tag' '//bad%name' '//ns:1tag' \
@@ -307,6 +318,14 @@ done
 reject xpath-control release-full '.checkver.xpath = "//tag[\u00011]"' "checkver.xpath must be a valid version extractor"
 accept jsonpath-recursive-filter release-full '.checkver.jp = "$..assets[?(@.size >= 1 && @.name == \u0027a]b\u0027)][\u0027version\u0027]"'
 accept jsonpath-regex-filter release-full '.checkver.jp = "$.assets[?(@.name =~ /\\.zip$/i)].version"'
+for value in 9223372036854775807 -9223372036854775808; do
+  accept jsonpath-int64-boundary release-full ".checkver.jsonpath = \"$.items[?(@.id == $value)].version\""
+done
+for condition in '@.id == 9223372036854775808' '@.id == -9223372036854775809' \
+  '@.id == 1&&@.ok == true' '@.id == 1||@.ok == true'; do
+  reject jsonpath-invalid-number release-full ".checkver.jsonpath = \"$.items[?($condition)].version\"" \
+    "checkver.jsonpath must be a valid version extractor"
+done
 reject jsonpath-invalid-regex release-full '.checkver.jsonpath = "$.releases[?(@.tag =~ /[unclosed/)].tag"' "checkver.jsonpath must be a valid version extractor"
 reject jsonpath-second-invalid-regex release-full '.checkver.jsonpath = "$.releases[?(@.tag =~ /v/ && @.name =~ /a\\K/)].tag"' "checkver.jsonpath must be a valid version extractor"
 accept jsonpath-array release-full '.checkver.jp = "$[\u0027versions\u0027][*][0]"'
@@ -356,7 +375,9 @@ accept update-hash-xpath release-full '.autoupdate.hash.xpath = "//asset[@name=\
 reject update-hash-conflicting-selectors release-full '.autoupdate.hash.jp = "$.sha256" | .autoupdate.hash.xpath = "//sha256"' "autoupdate.hash cannot combine JSONPath and XPath"
 reject invalid-update-hash-xpath release-full '.autoupdate.hash.xpath = "string(//sha256)"' "autoupdate.hash.xpath must be a valid XPath node selection"
 accept update-hash-regex release-full '.autoupdate.hash.regex = "^$sha256\\s+\\*?$basename$"'
-accept update-hash-regex-with-selector release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.regex = "^([a-f0-9]{64})$"'
+reject update-hash-jsonpath-regex release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.regex = "^([a-f0-9]{64})$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
+reject update-hash-jsonpath-find release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.find = "^$sha256$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
+reject update-hash-xpath-regex release-full '.autoupdate.hash.xpath = "//sha256" | .autoupdate.hash.regex = "^$sha256$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
 reject update-hash-regex-without-capture release-full '.autoupdate.hash.regex = "^[a-f0-9]{64}$"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-find-without-capture release-full '.autoupdate.hash.find = "^$basename$"' "autoupdate.hash.find must be a valid Scoop regex template"
 accept update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "(?:$sha512|$sha1|$md5):$url/$version/$matchHead/$match1/$1/$9$"'
@@ -394,6 +415,9 @@ reject trailing-dot-update-extract release-full '.extract_dir = "payload" | .aut
 reject trailing-dot-arch-update-extract release-full '.architecture["64bit"].extract_dir = "payload" | .autoupdate.architecture["64bit"].extract_dir = "payload./$version"' "unsafe path in extract_dir under autoupdate.architecture.64bit"
 reject empty-dns-label toplevel '.url = "https://getbusbar..com/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 reject invalid-download-device toplevel '.url = "https://getbusbar.com/aux.zip"' "invalid Windows download destination filename"
+reject invalid-download-superscript-device toplevel '.url = "https://getbusbar.com/COM\u00b9.zip"' 'invalid Windows download destination filename (top level, no architecture block): reserved Windows device name "com¹.zip"'
+reject invalid-download-non-ascii toplevel '.url = ["https://getbusbar.com/\u00c9.zip", "https://getbusbar.com/\u00e9.zip"] | .hash = [.hash, .hash]' 'non-ASCII download destination filename (top level, no architecture block): "É.zip"'
+expect_fail invalid-download-non-ascii 'non-ASCII download destination filename (top level, no architecture block): "é.zip"' "$work"
 reject invalid-download-rename-device toplevel '.url = ["https://getbusbar.com/a.zip#/nul.zip"] | .hash = [.hash]' "invalid Windows download destination filename"
 reject invalid-download-empty-leaf toplevel '.url = "https://getbusbar.com/a.zip#/"' "invalid Windows download destination filename"
 reject invalid-download-trailing-dot toplevel '.url = "https://getbusbar.com/a.zip."' "invalid Windows download destination filename"
@@ -454,6 +478,25 @@ policy_job() {
   expect_policy_fail "$work/$1.yml" "$2"
 }
 
+for retry in '2' '{ max: 2 }' '{ when: [] }' '{}'; do
+  policy_job retry-without-reasons "enabled retry requires a nonempty allowlisted retry.when list" <<EOF_YAML
+  timeout: 3h
+  tags: [busbar]
+  retry: $retry
+EOF_YAML
+done
+policy_job retry-flow-exit-codes "retry.exit_codes is forbidden" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  retry: { max: 2, when: [runner_system_failure], exit_codes: [1] }
+EOF_YAML
+policy_job retry-disabled-block-exit-codes "retry.exit_codes is forbidden" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  retry:
+    max: 0
+    "exit_codes": [1]
+EOF_YAML
 policy_job retry-flow-mapping "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
   timeout: 3h
   tags: [busbar]
@@ -498,6 +541,23 @@ allowed-retry:
     when:
       - runner_system_failure
       - "scheduler_failure"
+disabled-scalar-retry:
+  timeout: 3h
+  tags: [busbar]
+  retry: 0
+disabled-flow-retry:
+  timeout: 3h
+  tags: [busbar]
+  retry: { max: 0 }
+disabled-block-retry:
+  timeout: 3h
+  tags: [busbar]
+  retry:
+    max: 0
+retry-without-max:
+  timeout: 3h
+  tags: [busbar]
+  retry: { when: [runner_system_failure] }
 EOF_YAML
 if ! out=$(sh "$policy" "$work/allowed-retry.yml" 2>&1); then
   echo "FAIL: CI policy refused approved retry reasons: $out"
