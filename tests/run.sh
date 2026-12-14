@@ -640,6 +640,13 @@ accept update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets[
 reject invalid-update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets["' "autoupdate.hash.jsonpath must be a valid JSONPath"
 reject invalid-update-hash-jp release-full '.autoupdate.architecture["64bit"].hash.jp = "$."' "autoupdate.architecture.64bit.hash.jp must be a valid JSONPath"
 accept update-hash-xpath release-full '.autoupdate.hash.xpath = "//asset[@name=\"$basename\"]/sha256"'
+reject update-hash-expanded-invalid-xpath release-full '
+  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/O%27Brien.zip" |
+  .autoupdate.hash.xpath = "//asset[@name=\u0027$basename\u0027]/sha256"
+' "autoupdate.hash.xpath must be a valid XPath node selection after expansion"
+reject update-hash-unresolved-xpath release-full '
+  .autoupdate.hash.xpath = "//asset[@name=\"$unknown\"]/sha256"
+' "autoupdate.hash.xpath must be a valid XPath node selection after expansion with no unresolved placeholders"
 reject xpath-variable release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@name = $release]/version"' "checkver.xpath must be a valid version extractor"
 reject update-architecture-hash-with-root-hash release-full '
   . + .architecture["64bit"] | .architecture["64bit"] = {} |
@@ -656,7 +663,12 @@ reject update-hash-xpath-regex release-full '.autoupdate.hash.xpath = "//sha256"
 reject update-hash-regex-without-capture release-full '.autoupdate.hash.regex = "^[a-f0-9]{64}$"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-regex-named-capture release-full '.autoupdate.hash.regex = "(?<version>[a-f0-9]{64})"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject update-hash-find-without-capture release-full '.autoupdate.hash.find = "^$basename$"' "autoupdate.hash.find must be a valid Scoop regex template"
-accept update-hash-find release-full '.checkver.regex = "v?([0-9.]+)" | .autoupdate.architecture["64bit"].hash = {url: .autoupdate.hash.url, find: "$sha256:$url/$version/$matchHead/$matchTail/$match1/$1/$9$"}'
+accept update-hash-find release-full '.checkver.regex = "v?([0-9.]+)" | .autoupdate.architecture["64bit"].hash = {url: .autoupdate.hash.url, find: "$sha256:$url/$version/$matchHead/$matchTail/$match1$"}'
+for selector in regex find; do
+  reject "update-hash-$selector-bare-capture" release-full \
+    ".autoupdate.hash.$selector"' = "$sha256/$1"' \
+    "autoupdate.hash.$selector must be a valid Scoop regex template"
+done
 reject update-hash-regex-checksum release-full '.autoupdate.hash.regex = "^$checksum\\s+$basename$"' 'autoupdate.hash.regex must be a valid Scoop regex template with a SHA-256 first capture'
 reject update-hash-find-base64 release-full '.autoupdate.hash.find = "^$base64$"' 'autoupdate.hash.find must be a valid Scoop regex template with a SHA-256 first capture'
 reject update-hash-regex-wrong-first-capture release-full '.autoupdate.hash.regex = "^([a-f0-9]{40}):$sha256$"' 'autoupdate.hash.regex must be a valid Scoop regex template with a SHA-256 first capture'
@@ -667,6 +679,15 @@ reject update-hash-find-md5 release-full '.autoupdate.architecture["64bit"].hash
 reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
 reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$matchHead"'
+reject root-update-extract-custom-capture release-full '
+  .checkver = "v([0-9.]+)-(?<build>[A-Z])" |
+  .extract_dir = "payload" | .autoupdate.extract_dir = "CO$matchBuild"
+' "custom checkver captures are not allowed in extract_dir under autoupdate:"
+reject arch-update-extract-custom-capture release-full '
+  .checkver = "v([0-9.]+)-(?<build>[A-Z])" |
+  .architecture["64bit"].extract_dir = "payload" |
+  .autoupdate.architecture["64bit"].extract_dir = "CO$matchBuild"
+' "custom checkver captures are not allowed in extract_dir under autoupdate.architecture.64bit:"
 reject update-extract-build-metadata release-full '.extract_dir = "payload" | .autoupdate.extract_dir = "payload-$version"' \
   'unsafe path in extract_dir under autoupdate after expansion: "payload-1.7.0+build.1"'
 reject reserved-expanded-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "COM$majorVersion"' "unsafe path in extract_dir under autoupdate after expansion"
@@ -690,6 +711,8 @@ reject reserved-extract-directory toplevel '.extract_dir = "NUL"' "unsafe path i
 reject overlong-download-leaf toplevel '.url = ("https://getbusbar.com/" + ("a" * 256))' "invalid Windows download destination filename"
 reject overlong-relative-segment toplevel '.extract_dir = ("sub/" + ("a" * 256) + "/bin")' "unsafe path in extract_dir"
 reject overlong-implicit-shim toplevel '.bin = (("a" * 251) + ".exe")' "bin shim filename exceeds 255 characters"
+reject empty-implicit-shim toplevel '.bin = ".exe"' "empty derived bin shim name"
+accept dot-exe-explicit-shim toplevel '.bin = [[".exe", "busbar"]]'
 reject overlong-explicit-shim toplevel '.bin = [["busbar.exe", (("a" * 247) + ".exe")]]' "bin shim filename exceeds 255 characters"
 accept max-length-components toplevel '.extract_dir = ("a" * 255) | .bin = (("a" * 250) + ".exe")'
 reject reserved-nested-extract-directory toplevel '.extract_dir = "sub/prn.txt"' "unsafe path in extract_dir"
@@ -719,6 +742,10 @@ reject invalid-download-trailing-dot toplevel '.url = "https://getbusbar.com/a.z
 reject invalid-download-illegal-char toplevel '.url = "https://getbusbar.com/a.zip#/a*b.zip"' "invalid Windows download destination filename"
 reject invalid-download-wildcard toplevel '.url = "https://getbusbar.com/a.zip#/busbar[win].zip"' "invalid Windows download destination filename"
 reject duplicate-legacy-cache-key toplevel '.url = ["https://getbusbar.com/a/b.zip", "https://getbusbar.com/a_b.zip"] | .hash = [.hash, .hash]' "duplicate Scoop legacy cache key"
+reject duplicate-fresh-cache-key toplevel '
+  .url = ["https://getbusbar.com/download/17091/readme-17091.txt", "https://getbusbar.com/download/31760/readme-31760.txt"] |
+  .hash = [.hash, .hash]
+' "duplicate Scoop fresh cache key (top level, no architecture block): 9df4efe.txt"
 reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-rename toplevel '.url = ["https://getbusbar.com/a.zip#/same.zip", "https://getbusbar.com/b.zip#/SAME.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-rename-query toplevel '.url = ["https://getbusbar.com/a.zip#/bundle.zip?source=cdn", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
@@ -726,7 +753,10 @@ reject duplicate-download-query-rename toplevel '.url = ["https://getbusbar.com/
 reject duplicate-download-query-fragment toplevel '.url = ["https://getbusbar.com/a.zip?q=1#frag", "https://getbusbar.com/a.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-query-leaf toplevel '.url = ["https://getbusbar.com/a.zip?path=/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 accept distinct-download-renames toplevel '.url = ["https://getbusbar.com/a/bundle.zip#/a.zip", "https://getbusbar.com/b/bundle.zip#/b.zip"] | .hash = [.hash, .hash]'
-accept distinct-download-fragments toplevel '.url = ["https://getbusbar.com/bundle#1.zip", "https://getbusbar.com/bundle#2.zip"] | .hash = [.hash, .hash]'
+reject duplicate-fresh-cache-key-with-rename toplevel '
+  .url = ["https://getbusbar.com/bundle#1.zip", "https://getbusbar.com/bundle#2.ZIP"] | .hash = [.hash, .hash]
+' "duplicate Scoop fresh cache key"
+accept distinct-fresh-cache-extensions toplevel '.url = ["https://getbusbar.com/bundle#1.zip", "https://getbusbar.com/bundle#2.txt"] | .hash = [.hash, .hash]'
 
 fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + tostring + ("x" * 1000))]'
 expect_fail many-errors "... (11 additional errors omitted)" "$work"
