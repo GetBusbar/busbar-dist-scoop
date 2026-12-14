@@ -50,6 +50,100 @@ def extractable_filename:
   (test("\\.exe\\z") | not) and
   test("\\.(zip|msi)\\z|\\.(001|7z|bz(ip)?2?|gz|img|iso|lzma|lzh|nupkg|rar|tar|t[abgpx]z2?|t?zst|xz)(\\.[^0-9.]+)?\\z");
 def cache_extension: split("/") | last | [scan("\\.[^.]+\\z")][0] // "";
+# SHA-256 (FIPS 180-4). jq has no bitwise operators. Keep words unsigned
+# and use a four-bit lookup to XOR eight nibbles per word.
+def sha256_xor_table:
+  [[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],
+   [1,0,3,2,5,4,7,6,9,8,11,10,13,12,15,14],
+   [2,3,0,1,6,7,4,5,10,11,8,9,14,15,12,13],
+   [3,2,1,0,7,6,5,4,11,10,9,8,15,14,13,12],
+   [4,5,6,7,0,1,2,3,12,13,14,15,8,9,10,11],
+   [5,4,7,6,1,0,3,2,13,12,15,14,9,8,11,10],
+   [6,7,4,5,2,3,0,1,14,15,12,13,10,11,8,9],
+   [7,6,5,4,3,2,1,0,15,14,13,12,11,10,9,8],
+   [8,9,10,11,12,13,14,15,0,1,2,3,4,5,6,7],
+   [9,8,11,10,13,12,15,14,1,0,3,2,5,4,7,6],
+   [10,11,8,9,14,15,12,13,2,3,0,1,6,7,4,5],
+   [11,10,9,8,15,14,13,12,3,2,1,0,7,6,5,4],
+   [12,13,14,15,8,9,10,11,4,5,6,7,0,1,2,3],
+   [13,12,15,14,9,8,11,10,5,4,7,6,1,0,3,2],
+   [14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1],
+   [15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0]];
+def u32: . % 4294967296;
+def word_xor($x; $y; $table):
+  reduce (1, 16, 256, 4096, 65536, 1048576, 16777216, 268435456) as $place
+    (0; . + $place * $table[($x / $place | floor) % 16][($y / $place | floor) % 16]);
+def word_and($x; $y; $table): ($x + $y - word_xor($x; $y; $table)) / 2;
+def word_rotate($x; $place):
+  ($x / $place | floor) + ($x % $place) * (4294967296 / $place);
+def word_xor3($x; $y; $z; $table): word_xor(word_xor($x; $y; $table); $z; $table);
+
+def utf8_bytes:
+  explode[] |
+  if . < 128 then .
+  elif . < 2048 then (192 + (. / 64 | floor)), (128 + . % 64)
+  elif . < 65536 then (224 + (. / 4096 | floor)), (128 + ((. / 64 | floor) % 64)), (128 + . % 64)
+  else (240 + (. / 262144 | floor)), (128 + ((. / 4096 | floor) % 64)),
+       (128 + ((. / 64 | floor) % 64)), (128 + . % 64)
+  end;
+def sha256_schedule($block; $table):
+  [range(0; 64; 4) as $i |
+    reduce $block[$i:$i + 4][] as $byte (0; . * 256 + $byte)] |
+  reduce range(16; 64) as $i
+    (.;
+     .[$i - 15] as $x | .[$i - 2] as $y |
+     word_xor3(word_rotate($x; 128); word_rotate($x; 262144); ($x / 8 | floor); $table) as $s0 |
+     word_xor3(word_rotate($y; 131072); word_rotate($y; 524288); ($y / 1024 | floor); $table) as $s1 |
+     . + [(.[$i - 16] + $s0 + .[$i - 7] + $s1 | u32)]);
+def sha256_block($state; $words; $table):
+  [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+   3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+   3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+   2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+   666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+   2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+   430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+   1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298] as $constants |
+  reduce range(0; 64) as $i
+    ($state;
+     . as [$a, $b, $c, $d, $e, $f, $g, $h] |
+     word_xor3(word_rotate($e; 64); word_rotate($e; 2048); word_rotate($e; 33554432); $table) as $sum1 |
+     word_xor($g; word_and($e; word_xor($f; $g; $table); $table); $table) as $choose |
+     ($h + $sum1 + $choose + $constants[$i] + $words[$i] | u32) as $t1 |
+     word_xor3(word_rotate($a; 4); word_rotate($a; 8192); word_rotate($a; 4194304); $table) as $sum0 |
+     word_xor(word_and($a; $b; $table); word_and($c; word_xor($a; $b; $table); $table); $table) as $majority |
+     [($t1 + $sum0 + $majority | u32), $a, $b, $c, ($d + $t1 | u32), $e, $f, $g]);
+def sha256:
+  sha256_xor_table as $table |
+  [utf8_bytes] as $bytes |
+  ($bytes | length) as $size |
+  ($size * 8) as $bits |
+  ($bytes + [128] + [range(0; (119 - ($size % 64)) % 64) | 0] +
+    [range(56; -1; -8) | ($bits / pow(2; .) | floor) % 256]) as $padded |
+  reduce range(0; $padded | length; 64) as $i
+    ([1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225];
+     . as $state |
+     sha256_block($state; sha256_schedule($padded[$i:$i + 64]; $table); $table) as $result |
+     [range(0; 8) | ($state[.] + $result[.] | u32)]) |
+  [ .[] as $word | range(28; -1; -4) |
+    (($word / pow(2; .) | floor) % 16) as $digit |
+    "0123456789abcdef"[$digit:$digit + 1]
+  ] | join("");
+
+def check_fresh_cache_keys($urls; $where):
+  [$urls[] | select(is_https_url)] |
+  select(length > 1) |
+  # cache_path hashes the full URL. Also guard the fragment-free origin key.
+  map(. as $url | (cache_extension | ascii_downcase) as $extension |
+    (split("#")[0]) as $origin |
+    ($origin | sha256 | .[:7] + $extension) as $origin_key |
+    {
+      origin: $origin_key,
+      full: (if $url == $origin then $origin_key else $url | sha256 | .[:7] + $extension end)
+    }) |
+  [([.[].origin] | group_by(.)[] | select(length > 1) | .[0]),
+   ([.[].full] | group_by(.)[] | select(length > 1) | .[0])] |
+  unique[] | "duplicate Scoop fresh cache key\($where): \(.)";
 def legacy_cache_key:
   # Scoop checks the legacy cache path using the full URL and .NET's \w.
   gsub("(?:[^\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}.\\-]|[\\x{10000}-\\x{10FFFF}])+"; "_") |
@@ -80,6 +174,7 @@ def check_url($val; $where):
         if length != (unique | length) then "duplicate download destination filename\($where)" else empty end),
       ([$val[] | select(is_https_url) | legacy_cache_key] |
         if length != (unique | length) then "duplicate Scoop legacy cache key\($where)" else empty end),
+      check_fresh_cache_keys($val; $where),
       ($val[] | check_download_url($where))
     end
   else
@@ -153,6 +248,8 @@ def bin_shim_names:
   elif type == "array" then .[1] | strings | ascii_downcase
   else empty end;
 def check_bin_shims($names; $where):
+  (if any($names[]; length == 0) then "empty derived bin shim name\($where)"
+   else empty end),
   (if ($names | length) != ($names | unique | length) then "duplicate bin shim name\($where)"
    else empty end),
   (if any($names[]; (. + ".shim" | length) > 255) then "bin shim filename exceeds 255 characters\($where)"
@@ -494,9 +591,9 @@ def has_sha256_capture:
     "" | test("\\A\\(\($hex)\\)\\z"));
 def is_hash_regex_template:
   is_nonempty_str and
-  (test("\\$(?:sha512|sha1|md5|checksum|base64)") | not) and
+  (test("\\$(?:sha512|sha1|md5|checksum|base64|[1-9])") | not) and
   (gsub("\\$sha256"; "([a-fA-F0-9]{64})") |
-   gsub("\\$(?:baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*|[1-9])(?![A-Za-z0-9_])"; "x") |
+   gsub("\\$(?:baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*)(?![A-Za-z0-9_])"; "x") |
    is_regex and has_sha256_capture);
 def effective_hash_mode:
   # Scoop applies XPath and JSONPath before dispatching the configured mode.
@@ -533,7 +630,8 @@ def check_update_hash($where):
         elif (.mode | IN("extract", "json", "xpath", "rdf", "fosshub", "github", "download")) then empty
         else "\($where).mode must be a supported Scoop hash mode" end
       elif $key == "xpath" then
-        if (.xpath | is_xpath) then empty else "\($where).xpath must be a valid XPath node selection" end
+        if (.xpath | is_nonempty_str and (has_unresolved_placeholder or is_xpath)) then empty
+        else "\($where).xpath must be a valid XPath node selection" end
       else
         if (.[$key] | is_jsonpath) then empty else "\($where).\($key) must be a valid JSONPath" end
       end)
@@ -615,13 +713,19 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
      [($captures + update_samples($current)) as $sample |
        $download_templates[] | expand_update_template($sample) |
        . as $download |
+       (if ($hash.url | is_nonempty_str) or ($hash.xpath | is_nonempty_str) then
+         $sample + ($download | hash_url_substitutions)
+       else {} end) as $substitutions |
        ($hash.url | if is_nonempty_str then
-         expand_update_template($sample + ($download | hash_url_substitutions))
+         expand_update_template($substitutions)
        else "" end) as $checksum |
        (if ($hash.url | is_nonempty_str) and
            ($checksum | (is_https_url | not) or has_unresolved_placeholder) then
          "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
        else empty end),
+       ($hash.xpath | select(is_nonempty_str) | expand_update_template($substitutions) |
+         select(has_unresolved_placeholder or (is_xpath | not)) |
+         "\($where).xpath must be a valid XPath node selection after expansion with no unresolved placeholders"),
        # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
        (if $checksum == "" and
            ($download | test("(?:downloads\\.)?sourceforge.net/projects?/[^/]+/(?:files/)?"; "i")) and
@@ -688,9 +792,14 @@ def check_update_fields($where; $target; $root; $root_update; $captures; $curren
   else empty end),
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
   (.extract_dir | download_urls | strings | select(contains("$")) | . as $template |
-    [($captures + update_samples($current)) as $sample | $template | expand_update_template($sample)] | unique[] |
-    select(bad_strict_rel_path) |
-    "unsafe path in extract_dir under \($where) after expansion: \(. | display)"),
+    (if any($captures | keys_unsorted[]; . as $key | $template | contains("$" + $key)) or
+        test("\\$match(?!Head|Tail)") then
+      "custom checkver captures are not allowed in extract_dir under \($where): \(. | display)"
+    else
+      [update_samples($current) as $sample | $template | expand_update_template($sample)] | unique[] |
+      select(bad_strict_rel_path) |
+      "unsafe path in extract_dir under \($where) after expansion: \(. | display)"
+    end)),
   (if has("extract_dir") and ($target | has("extract_dir") | not) then
     "extract_dir under \($where) requires extract_dir at the corresponding manifest scope"
   elif has("extract_dir") and
