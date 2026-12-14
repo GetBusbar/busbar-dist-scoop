@@ -2,10 +2,23 @@
 # Self-test of scripts/lint-manifests.sh against tests/fixtures: each case must pass or fail as named, and a
 # failure must name the manifest and the reason. Runs in CI even while bucket/ holds no manifest yet.
 set -u
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
+if [ "${1:-}" = --print-root ]; then
+  printf '%s\n' "$root"
+  exit 0
+fi
 lint="$root/scripts/lint-manifests.sh"
 fx="$root/tests/fixtures"
 fail=0
+
+# A relative invocation can make cd print a second copy of the root via CDPATH.
+if out=$(CDPATH= cd -- "$root" && CDPATH=. sh tests/run.sh --print-root) &&
+  [ "$out" = "$root" ]; then
+  echo "ok: root discovery with inherited CDPATH"
+else
+  echo "FAIL: root discovery with inherited CDPATH returned: $out"
+  fail=1
+fi
 
 display_path() {
   jq -nr --arg path "$1" '$path | @json | .[1:-1] | gsub("(?<control>[\u0080-\u009f\u2028\u2029])";
@@ -432,6 +445,15 @@ reject expanded-autoupdate-duplicate-filename toplevel '
   .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
   .autoupdate.url = ["https://getbusbar.com/a/$version.zip", "https://getbusbar.com/b/$version/$dotVersion.zip"]
 ' "duplicate download destination filename under autoupdate"
+reject expanded-autoupdate-version-suffix-collision toplevel '
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .autoupdate.url = ["https://getbusbar.com/a/$version/asset-$versionwin.zip", "https://getbusbar.com/b/$version/asset-1.7.0win.zip"]
+' "duplicate download destination filename under autoupdate"
+reject expanded-autoupdate-longest-match-key toplevel '
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .checkver = "v([0-9.]+)-(?<build>[0-9]+)-(?<build_tag>[0-9]+)" |
+  .autoupdate.url = ["https://getbusbar.com/a/$versionwin/asset-$matchBuild_Tagwin.zip", "https://getbusbar.com/b/$versionwin/asset-1win.zip"]
+' "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-patch-filename-collision toplevel '
   .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
   .autoupdate.url = ["https://getbusbar.com/a/$version/busbar-$patchVersion.zip", "https://getbusbar.com/b/$version/busbar-0.zip"]
@@ -452,6 +474,7 @@ reject arch-autoupdate-bin-mismatch release-full '.autoupdate.architecture["64bi
 reject inherited-autoupdate-bin-mismatch toplevel '.architecture = {"64bit":{"bin":"busbar.exe"}} | del(.bin) | .autoupdate.url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
 reject autoupdate-major-rollover toplevel '.bin = "busbar-1.exe" | .autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe"' "bin target does not match a download destination filename under autoupdate"
 accept autoupdate-major-directory toplevel '.autoupdate.url = "https://getbusbar.com/v$majorVersion/$version/busbar.exe"'
+accept autoupdate-version-suffix toplevel '.autoupdate.url = "https://getbusbar.com/$versionwin/busbar.exe"'
 reject autoupdate-build-filename toplevel '.autoupdate.url = "https://getbusbar.com/$version/setup.exe#/busbar$buildVersion.exe"' "direct download destination filename under autoupdate must be invariant"
 accept autoupdate-fixed-rename toplevel '.autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe#/busbar.exe"'
 reject autoupdate-drops-mixed-direct-bin toplevel '
@@ -463,10 +486,21 @@ reject autoupdate-jsonpath-match toplevel '
   .bin = "busbar-1.exe" |
   .autoupdate.url = "https://getbusbar.com/$version/busbar-$matchBuild.exe"
 ' 'unresolved autoupdate placeholder $matchBuild'
-accept autoupdate-named-match toplevel '
+reject autoupdate-named-match-number toplevel '
   .checkver = "v([0-9.]+)-(?<Build>[0-9]+)" |
   .autoupdate.url = "https://getbusbar.com/$matchHead/$matchTail/$match1/$match2/$matchBuild/$version/busbar.exe"
+' 'unresolved autoupdate placeholder $match2'
+accept autoupdate-named-match toplevel '
+  .checkver = "v([0-9.]+)-(?<build>[0-9]+)-(?<bUiLd_ID>[0-9]+)" |
+  .autoupdate.url = "https://getbusbar.com/$matchHeadwin/$matchTailwin/$match1win/$matchBuildwin/$matchBuild_ID/$version/busbar.exe"
 '
+reject autoupdate-named-match-case toplevel '
+  .checkver = "v([0-9.]+)-(?<build>[0-9]+)" |
+  .autoupdate.url = "https://getbusbar.com/$matchbuild/$version/busbar.exe"
+' 'unresolved autoupdate placeholder $matchbuild'
+reject autoupdate-version-case toplevel '
+  .autoupdate.url = "https://getbusbar.com/$Versionwin/busbar.exe"
+' 'url under autoupdate must contain the $version placeholder'
 accept autoupdate-quoted-named-match toplevel '
   .checkver = {url: "https://getbusbar.com/latest.json", re: "v([0-9.]+)-(?\u0027Build\u0027[0-9]+)"} |
   .autoupdate.url = "https://getbusbar.com/$matchBuild/$version/busbar.exe"
