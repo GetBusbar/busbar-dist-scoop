@@ -21,8 +21,11 @@ def is_semver:
   (type == "string") and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
 def is_https_url:
   (type == "string") and
-  ([capture("\\Ahttps://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(?::(?<port>[0-9]+))?([/?#][^[:space:]]*)?\\z")][0] as $url |
-    $url != null and ($url.port == null or ($url.port | tonumber | . >= 1 and . <= 65535)));
+  (test("[\\x00-\\x1f\\x7f]") | not) and
+  ([capture("\\Ahttps://(?<host>[A-Za-z0-9.-]+)(?::(?<port>[0-9]+))?([/?#][^[:space:]]*)?\\z")][0] as $url |
+    $url != null and
+    ($url.host | split(".") | all(test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\z"))) and
+    ($url.port == null or ($url.port | tonumber | . >= 1 and . <= 65535)));
 def is_sha256:
   (type == "string") and test("\\A[0-9a-f]{64}\\z");
 def bad_rel_path($seg_re):
@@ -32,12 +35,17 @@ def bad_rel_path($seg_re):
   or test("[\\\\/]\\z")
   or contains(":")
   or test("[\\x00-\\x1f\\x7f]")
-  or (path_segments | any(. == "" or . == "." or . == ".." or (test($seg_re) | not)))
+  or (path_segments | any(test("[. ]\\z") or (test($seg_re) | not)))
   or reserved_path;
 def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
 def bad_template_rel_path: bad_rel_path("\\A[A-Za-z0-9._$-]+\\z");
 def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
+def download_filename:
+  split("#") |
+  if (.[1] // "" | startswith("/")) then .[1]
+  else .[0] | split("?")[0] | sub("\\Ahttps://[^/]*"; "") end |
+  split("/") | last | ascii_downcase;
 def check_url($val; $where):
   if ($val | type) == "string" then
     if ($val | is_https_url) then empty
@@ -46,6 +54,8 @@ def check_url($val; $where):
     if ($val | length) == 0 then "url\($where) must not be empty"
     else
       (if ($val | length) != ($val | unique | length) then "duplicate url\($where)" else empty end),
+      ([$val[] | select(is_https_url) | download_filename] |
+        if length != (unique | length) then "duplicate download destination filename\($where)" else empty end),
       ($val[] | if is_https_url then empty else "url\($where) must be an https:// URL: \(. | display)" end)
     end
   else
@@ -87,7 +97,7 @@ def check_bin_target($where):
     empty
   end;
 def check_bin_alias($where):
-  if (type != "string") or (. == "") or (test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z") | not) then
+  if (type != "string") or (test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z") | not) or test("[. ]\\z") then
     "unsafe bin alias\($where): \(. | display)"
   elif reserved_device then
     "reserved Windows device name in bin alias\($where): \(. | display)"
@@ -99,10 +109,9 @@ def check_bin_alias($where):
   end;
 def bin_shim_names:
   (if type == "array" then .[] else . end) |
-  (if type == "string" then path_segments | last
-   elif type == "array" then .[1] | strings
-   else empty end) |
-  ascii_downcase | sub("\\.exe\\z"; "");
+  if type == "string" then path_segments | last | ascii_downcase | sub("\\.exe\\z"; "")
+  elif type == "array" then .[1] | strings | ascii_downcase
+  else empty end;
 def check_bin_shims($names; $where):
   if ($names | length) != ($names | unique | length) then "duplicate bin shim name\($where)"
   else empty end;
@@ -191,10 +200,10 @@ def xpath_take($token):
   if .[0] == $token then .[1:] else error("expected XPath token") end;
 def xpath_node_type:
   . == "node" or . == "text" or . == "comment" or . == "processing-instruction";
-def xpath_expr:
+def xpath_expr($nodes_only):
   def predicates:
     if .[0] == "[" then
-      .[1:] | xpath_expr | xpath_take("]") | predicates
+      .[1:] | xpath_expr(false) | xpath_take("]") | predicates
     else . end;
   def node_test:
     if .[1] == "(" and (.[0] | xpath_node_type) then
@@ -218,25 +227,42 @@ def xpath_expr:
   def path_tail:
     if .[0] == "/" or .[0] == "//" then .[1:] | step | path_tail else . end;
   def args:
-    xpath_expr | if .[0] == "," then .[1:] | args else . end;
+    xpath_expr(false) | if .[0] == "," then .[1:] | args else . end;
   def operand:
-    if .[0] == "-" then .[1:] | operand
+    if .[0] == "-" and ($nodes_only | not) then .[1:] | operand
     elif .[0] == "/" then
       .[1:] | if .[0] | IN(null, ")", "]", ",", "|", "=", "!=", "<", ">", "<=", ">=", "+", "-")
               then . else step | path_tail end
     elif .[0] == "//" then .[1:] | step | path_tail
-    elif .[0] == "(" then .[1:] | xpath_expr | xpath_take(")") | predicates | path_tail
-    elif (.[0] // "" | test("\\A(?:['\"$0-9]|\\.[0-9])")) then .[1:] | predicates | path_tail
-    elif .[1] == "(" and (.[0] | (xpath_node_type | not) and test("\\A\(xpath_qname)\\z")) then
+    elif .[0] == "(" then .[1:] | xpath_expr($nodes_only) | xpath_take(")") | predicates | path_tail
+    elif ($nodes_only | not) and (.[0] // "" | test("\\A(?:['\"$0-9]|\\.[0-9])")) then
+      .[1:] | predicates | path_tail
+    elif ($nodes_only | not) and .[1] == "(" and (.[0] | (xpath_node_type | not) and test("\\A\(xpath_qname)\\z")) then
       .[2:] | (if .[0] == ")" then . else args end) | xpath_take(")") | predicates | path_tail
     else step | path_tail end;
   def binary_tail:
-    if .[0] | IN("or", "and", "=", "!=", "<", ">", "<=", ">=", "+", "-", "*", "div", "mod", "|")
+    if .[0] == "|" or (($nodes_only | not) and
+      (.[0] | IN("or", "and", "=", "!=", "<", ">", "<=", ">=", "+", "-", "*", "div", "mod")))
     then .[1:] | operand | binary_tail else . end;
   operand | binary_tail;
 def is_xpath:
   is_nonempty_str and (test("[[:cntrl:]]") | not) and
-  (try (xpath_tokens | xpath_expr | length == 0) catch false);
+  (try (xpath_tokens | xpath_expr(true) | length == 0) catch false);
+
+def is_jsonpath:
+  # Scoop uses Newtonsoft.Json, whose quoted keys and strings use single quotes.
+  "'(?:[^'\\\\]|\\\\[btnfr\\\\\"'/])*'" as $quoted |
+  "[\\p{L}\\p{M}\\p{N}_$-]+" as $property |
+  "-?[0-9]+" as $index |
+  "\\[ *(?:\\*|\($quoted)(?: *, *\($quoted))*|\($index)(?: *, *\($index))*|\($index)? *: *\($index)?(?: *: *\($index)?)?) *\\]" as $subscript |
+  "(?:\\.\\.?(?:\($property)|\\*)|(?:\\.\\.)?\($subscript))" as $step |
+  "[@$]\($step)*" as $reference |
+  "(?:\($reference)|\($quoted)|\($index)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)" as $value |
+  "/(?:[^/\\\\]|\\\\.)+/[imsx]*" as $regex |
+  "(?:\($reference)|\($value) *(?:(?:===?|!==?|<>|<=?|>=?) *\($value)|=~ *\($regex)))" as $condition |
+  "(?:\\.\\.)?\\[ *\\?\\( *\($condition)(?: *(?:&&|\\|\\|) *\($condition))* *\\) *\\]" as $filter |
+  is_nonempty_str and (test("[\\x00-\\x1f\\x7f]") | not) and
+  (try test("\\A\\$(?:\($step)|\($filter))*\\z") catch false);
 
 def check_checkver:
   if has("checkver") then
@@ -253,7 +279,7 @@ def check_checkver:
                 (.replace | type == "string" and length > 0) as $replace |
                 .[$key] | is_regex and ($replace or has_capture)
               elif $key == "xpath" then .[$key] | is_xpath
-              else .[$key] | is_nonempty_str end) then empty
+              else .[$key] | is_jsonpath end) then empty
           else "checkver.\($key) must be a valid version extractor" end
         else "checkver requires a version extractor" end),
       (if has("reverse") and (.reverse | type) != "boolean" then "checkver.reverse must be a boolean" else empty end),
@@ -286,8 +312,14 @@ def check_update_hash($where):
       if $key == "regex" or $key == "find" then
         if (.[$key] | is_hash_regex_template) then empty
         else "\($where).\($key) must be a valid Scoop regex template" end
-      elif (.[$key] | is_nonempty_str) then empty
-      else "\($where).\($key) must be a non-empty string" end)
+      elif $key == "mode" then
+        if (.mode | IN("extract", "json", "xpath", "rdf", "metalink", "fosshub", "sourceforge", "github", "download")) then empty
+        else "\($where).mode must be a supported Scoop hash mode" end
+      elif $key == "xpath" then
+        if (.xpath | is_xpath) then empty else "\($where).xpath must be a valid XPath node selection" end
+      else
+        if (.[$key] | is_jsonpath) then empty else "\($where).\($key) must be a valid JSONPath" end
+      end)
   end;
 def check_update_fields($where; $target):
   ($target.url) as $manifest_url |
