@@ -405,11 +405,13 @@ def xpath_expr:
       (.[1] == "(" and (.[0] | IN("text", "comment", "processing-instruction"))) as $unsupported_node |
       node_test | predicates | nodes | .unsupported_node = $unsupported_node
     end;
+  def is_self_step:
+    .[0] == "." or (.[0] == "self" and .[1] == "::" and .[2] == "node" and .[3] == "(");
   def path_tail:
     if .rest[0] == "/" or .rest[0] == "//" then
       .unsupported_node as $previous_unsupported |
-      .rest[1:] | .[0] as $step | step |
-      if $step == "." then .unsupported_node = $previous_unsupported else . end | path_tail
+      .rest[1:] | is_self_step as $is_self | step |
+      if $is_self then .unsupported_node = $previous_unsupported else . end | path_tail
     else . end;
   def args($types):
     xpath_expr | ($types + [.nodes]) as $arg_types |
@@ -420,8 +422,8 @@ def xpath_expr:
     if .nodes then .rest |= predicates | path_tail else . end;
   def operand:
     def document_dot:
-      .[0] as $first | step |
-      if $first == "." then .unsupported_node = true else . end | path_tail;
+      is_self_step as $is_self | step |
+      if $is_self then .unsupported_node = true else . end | path_tail;
     if .[0] == "/" then
       .[1:] | if .[0] | IN(null, ")", "]", ",", "|", "=", "!=", "<", ">", "<=", ">=", "+", "-")
               then nodes | .unsupported_node = true else document_dot end

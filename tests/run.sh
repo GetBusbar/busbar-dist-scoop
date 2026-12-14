@@ -447,10 +447,11 @@ accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/r
 accept xpath-absolute-version release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version"'
 accept xpath-root-in-predicate release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version[/]"'
 reject xpath-document-root release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/"' "checkver.xpath must be a valid version extractor"
-for xpath in "." "./." "(. )" "/./."; do
+for xpath in "." "./." "(. )" "/./." "self::node()" "/self::node()" "./self::node()" "self::node()/."; do
   reject xpath-document-self release-full "del(.checkver.jsonpath) | .checkver.xpath = \"$xpath\"" "checkver.xpath must be a valid version extractor"
 done
 accept xpath-element-self release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/."'
+accept xpath-element-self-axis release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/version/self::node()"'
 accept xpath-intermediate-self release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/release/./version"'
 accept xpath-predicate-self release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//version[. != \u00270\u0027]"'
 accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@stable=\"true\"]/version"'
@@ -1124,6 +1125,13 @@ matrix-example:
       - timeout: ["30s", "60s"]
         tags: ["a", "b"]
         retry: ["1", "2"]
+  tags: [busbar]
+  retry: 0
+  script: echo ok
+
+matrix-flow-example:
+  timeout: 3h
+  parallel: { matrix: [{ timeout: ["30s", "60s"], tags: ["a", "b"], retry: ["1", "2"] }] }
   tags: [busbar]
   retry: 0
   script: echo ok
