@@ -499,24 +499,29 @@ def update_samples:
     buildVersion: ($numbers[3] // ""),
     preReleaseVersion: $parts[-1]
   };
+def capture_title_case:
+  # .NET treats underscores as word separators and preserves uppercase acronyms.
+  gsub("(?<word>[A-Za-z][A-Za-z0-9]*)";
+    .word | if . == ascii_upcase then . else (.[0:1] | ascii_upcase) + (.[1:] | ascii_downcase) end);
 def update_capture_samples:
   (if type == "object" then .re // .regex
    elif type == "string" and . != "github" then .
    else null end) |
   if is_regex then
     regex_captures as $groups |
-    ([$groups[] | .name | strings] | unique) as $names |
+    ([$groups[] | select(.name == null)] | length) as $unnamed |
     # Use a stand-in only for capture groups the effective regex defines.
-    reduce ($names[], (range(1; capture_count($groups; $names) + 1) | tostring)) as $name
+    reduce (($groups[] | .name | strings | capture_title_case),
+            (range(1; $unnamed + 1) | tostring)) as $name
       ({}; .["match" + $name] = "1")
   else {} end;
-def update_placeholder:
-  "\\$(?<key>(?:version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*))(?![A-Za-z0-9_])";
 def expand_update_template($sample):
-  gsub(update_placeholder; $sample[.key] // ("$" + .key));
+  reduce ($sample | keys_unsorted | sort_by(-length)[]) as $key
+    (.; split("$" + $key) | join($sample[$key]));
 def check_update_capture_references($captures; $where):
+  ($captures + {matchHead: "", matchTail: ""} | keys_unsorted) as $known |
   ([.. | strings | scan("\\$(match[A-Za-z0-9_]*)") | .[0]] | unique[]) as $key |
-  select($key != "matchHead" and $key != "matchTail" and ($captures | has($key) | not)) |
+  select(any($known[]; . as $prefix | $key | startswith($prefix)) | not) |
   "unresolved autoupdate placeholder $\($key | .[:120]) under \($where)";
 def check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope):
   [$bin | bin_targets | ascii_downcase] as $targets |
@@ -534,7 +539,7 @@ def check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope):
     (if ($targets | length > 0 and index($name) == null) then
       "direct download destination filename\($scope) must match a bin target: \($name | display)"
     else empty end),
-    ($urls[$i] | download_filename | select(test(update_placeholder; "i")) |
+    ($urls[$i] | download_filename | select(. != $name) |
       "direct download destination filename\($scope) must be invariant: \(. | display)")
   );
 def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $where):
@@ -554,7 +559,7 @@ def check_update_fields($where; $target; $root; $root_update; $captures):
     check_update_downloads(.url; $manifest_url // $root.url; $target.bin // $root.bin;
       $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $captures; $where),
     (.url | if type == "array" then .[] else . end |
-      select(is_https_url and (test("\\$version(?![A-Za-z0-9_])") | not)) |
+      select(is_https_url and (contains("$version") | not)) |
       "url under \($where) must contain the $version placeholder"),
     (if ($manifest_url | type == "string" or type == "array") and
         (.url | type == "string" or type == "array") and
