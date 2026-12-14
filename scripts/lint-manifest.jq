@@ -43,6 +43,10 @@ def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
 def download_filename:
   split("/") | last | (split("?")[0] // "") | ascii_downcase;
+def legacy_cache_key:
+  # Scoop checks the legacy cache path using the full URL and .NET's \w.
+  gsub("(?:[^\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}.\\-]|[\\x{10000}-\\x{10FFFF}])+"; "_") |
+  ascii_downcase;
 def check_download_url($where):
   if is_https_url then
     download_filename |
@@ -50,7 +54,7 @@ def check_download_url($where):
       "invalid Windows download destination filename\($where): reserved Windows device name \(. | display)"
     elif test("[^\\x00-\\x7f]") then
       "non-ASCII download destination filename\($where): \(. | display)"
-    elif . == "" or length > 255 or test("[. ]\\z|[<>:\"\\\\|?*[:cntrl:]]") then
+    elif . == "" or length > 255 or test("[. ]\\z|[<>:\"\\\\|?*\\[\\][:cntrl:]]") then
       "invalid Windows download destination filename\($where): \(. | display)"
     else empty end
   else "url\($where) must be an https:// URL: \(. | display)" end;
@@ -63,6 +67,8 @@ def check_url($val; $where):
       (if ($val | length) != ($val | unique | length) then "duplicate url\($where)" else empty end),
       ([$val[] | select(is_https_url) | download_filename] |
         if length != (unique | length) then "duplicate download destination filename\($where)" else empty end),
+      ([$val[] | select(is_https_url) | legacy_cache_key] |
+        if length != (unique | length) then "duplicate Scoop legacy cache key\($where)" else empty end),
       ($val[] | check_download_url($where))
     end
   else
@@ -86,8 +92,7 @@ def check_cache_filename($version; $where):
   (if type == "array" then .[] else . end) |
   select(is_https_url) |
   ($file | split("/") | last | sub("\\.json$"; "")) as $app |
-  # Scoop checks the legacy cache path using the full URL and .NET's \w.
-  gsub("(?:[^\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}.\\-]|[\\x{10000}-\\x{10FFFF}])+"; "_") |
+  legacy_cache_key |
   "\($app)#\($version)#\(.).download" |
   select(length > 255) |
   "Scoop temporary cache filename exceeds 255 characters\($where)";
@@ -195,15 +200,16 @@ def has_oniguruma_syntax:
   "\\\\(?:\($shared_payload)|\($named_backref)|[\\s\\S])" as $escape |
   "\\\\(?:\($shared_payload)|[abdefnrstvwDSW])" as $class_escape |
   "(?:\($class_escape)|\\\\(?:[ABGZz]|\($named_backref)))" as $allowed_escape |
+  "\\A\\\\[\\p{L}\\p{Mn}\\p{Pc}]" as $word_escape |
   "\\[:\\^?[A-Za-z]+:\\]" as $posix_class |
   "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
   "\\(\\?~" as $absent_group |
   # Consume escaped characters and character classes before checking group and quantifier syntax.
   any(scan("\($escape)|\\[\\^?\\]?(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\($possessive)|\($absent_group)");
-    (test("\\A\\\\[A-Za-z]") and (test("\\A\($allowed_escape)\\z") | not)) or
+    (test($word_escape) and (test("\\A\($allowed_escape)\\z") | not)) or
     test("\\A(?:\($possessive)|\($absent_group))\\z") or
     (startswith("[") and any(scan("\($escape)|\($posix_class)");
-      (test("\\A\\\\[A-Za-z]") and (test("\\A\($class_escape)\\z") | not)) or
+      (test($word_escape) and (test("\\A\($class_escape)\\z") | not)) or
       test("\\A\($posix_class)\\z"))));
 def is_regex:
   is_nonempty_str and (has_oniguruma_syntax | not) and
@@ -283,7 +289,7 @@ def xpath_expr:
   def operand:
     if .[0] == "/" then
       .[1:] | if .[0] | IN(null, ")", "]", ",", "|", "=", "!=", "<", ">", "<=", ">=", "+", "-")
-              then nodes else step | path_tail end
+              then nodes | .unsupported_node = true else step | path_tail end
     elif .[0] == "//" then .[1:] | step | path_tail
     elif .[0] == "(" then .[1:] | xpath_expr | .rest |= xpath_take(")") | filter_tail
     elif (.[0] // "" | test("\\A(?:['\"0-9]|\\.[0-9])")) then

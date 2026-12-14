@@ -276,7 +276,8 @@ reject checkver-url release-full '.checkver = .checkver.url' "checkver regex mus
 reject checkver-empty release-full '.checkver = " "' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-invalid-regex release-full '.checkver = "["' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-oniguruma-escape toplevel '.checkver = "v\\K([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
-for escape in '\j' '\p{Greek}' '\P{Greek}' '\x{2E}' '\o{56}' '\Q.\E'; do
+reject checkver-escaped-underscore toplevel '.checkver = "release\\_([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+for escape in '\_' '\j' '\p{Greek}' '\P{Greek}' '\x{2E}' '\o{56}' '\Q.\E'; do
   for pattern in "$escape" "[$escape]"; do
     reject checkver-oniguruma-escape toplevel \
       ".checkver = $(jq -n --arg prefix "$pattern" '$prefix + "([0-9.]+)"')" \
@@ -286,6 +287,7 @@ done
 accept checkver-unicode-category toplevel '.checkver = "(\\p{Nd}+)"'
 accept checkver-unicode-category-in-class toplevel '.checkver = "([\\p{Nd}]+)"'
 accept checkver-shared-escapes toplevel '.checkver = "\\A(?<version>[\\b\\cA\\u002e\\x2e\\d]+)\\k<version>\\z"'
+accept checkver-numeric-backreference toplevel '.checkver = "([0-9.]+)\\1"'
 reject checkver-oniguruma-absent-group toplevel '.checkver = "(?~x)([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
 accept checkver-literal-absent-group-marker toplevel '.checkver = "[(?~]([0-9.]+)"'
 accept checkver-absent-group-marker-after-class-bracket toplevel '.checkver = "[](?~]([0-9.]+)"'
@@ -305,6 +307,9 @@ reject checkver-object-no-capture release-full 'del(.checkver.jsonpath) | .check
 reject checkver-object-empty-replace release-full 'del(.checkver.jsonpath) | .checkver.re = "(?:[0-9.]+)" | .checkver.replace = ""' "checkver.re must be a valid version extractor"
 accept checkver-object-replace release-full 'del(.checkver.jsonpath) | .checkver.regex = "[0-9.]+" | .checkver.replace = "$0"'
 accept xpath-index release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/rss/channel/item[1]/title"'
+accept xpath-absolute-version release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version"'
+accept xpath-root-in-predicate release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/version[/]"'
+reject xpath-document-root release-full 'del(.checkver.jsonpath) | .checkver.xpath = "/"' "checkver.xpath must be a valid version extractor"
 accept xpath-attribute release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@stable=\"true\"]/version"'
 accept xpath-tag release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//tag[1]"'
 accept xpath-union release-full 'del(.checkver.jsonpath) | .checkver.xpath = "(//a | //b)[1]"'
@@ -456,6 +461,8 @@ reject invalid-download-rename-device toplevel '.url = ["https://getbusbar.com/a
 reject invalid-download-empty-leaf toplevel '.url = "https://getbusbar.com/a.zip#/"' "invalid Windows download destination filename"
 reject invalid-download-trailing-dot toplevel '.url = "https://getbusbar.com/a.zip."' "invalid Windows download destination filename"
 reject invalid-download-illegal-char toplevel '.url = "https://getbusbar.com/a.zip#/a|b.zip"' "invalid Windows download destination filename"
+reject invalid-download-wildcard toplevel '.url = "https://getbusbar.com/a.zip#/busbar[win].zip"' "invalid Windows download destination filename"
+reject duplicate-legacy-cache-key toplevel '.url = ["https://getbusbar.com/a/b.zip", "https://getbusbar.com/a_b.zip"] | .hash = [.hash, .hash]' "duplicate Scoop legacy cache key"
 reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-rename toplevel '.url = ["https://getbusbar.com/a.zip#/same.zip", "https://getbusbar.com/b.zip#/SAME.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
 reject duplicate-download-rename-query toplevel '.url = ["https://getbusbar.com/a.zip#/bundle.zip?source=cdn", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
@@ -789,6 +796,8 @@ awk '{ print } /^  rules:$/ { print "  \"rules\":" }' \
 expect_policy_fail "$work/workflow-duplicate-rules.yml" "duplicate workflow.rules list"
 awk '{ sub(/ \|\| \$CI_PIPELINE_SOURCE/, " \&\& $CI_PIPELINE_SOURCE"); print }' "$ci/allowed-tags.yml" > "$work/workflow-and.yml"
 expect_policy_fail "$work/workflow-and.yml" "incorrect workflow.rules routing or rule order"
+sed 's/qa|main/qa |main/' "$ci/held-mirror.yml" > "$work/workflow-regex-space.yml" || exit 1
+expect_policy_fail "$work/workflow-regex-space.yml" "incorrect workflow.rules routing or rule order"
 awk '!/variables: \{BUSBAR_POOL_SUFFIX:/' "$ci/allowed-tags.yml" > "$work/workflow-no-suffix.yml"
 expect_policy_fail "$work/workflow-no-suffix.yml" "workflow.rules must assign the protected runner suffix"
 awk '/- if:.*CI_COMMIT_REF_PROTECTED/ { print "    - if: '\''$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\''" } { print }' "$ci/allowed-tags.yml" > "$work/workflow-fallback-first.yml"
@@ -809,10 +818,15 @@ EOF_UNAME
 cat > "$work/mock-bin/curl" <<'EOF_CURL'
 #!/bin/sh
 limit=
+proto=
 url=
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --max-filesize ]; then
     limit=$2
+    shift
+  elif [ "$1" = --proto ]; then
+    [ "$#" -ge 2 ] && [ "$2" = '=https' ] || exit 2
+    proto=$2
     shift
   elif [ "$#" -eq 1 ]; then
     url=$1
@@ -820,6 +834,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 [ "$limit" = 20971520 ] || exit 2
+[ "$proto" = '=https' ] || exit 2
 [ "$url" = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$EXPECTED_ASSET" ] || exit 2
 case "$DOWNLOAD_CASE" in
   oversized) head -c "$((limit + 4096))" /dev/zero ;;

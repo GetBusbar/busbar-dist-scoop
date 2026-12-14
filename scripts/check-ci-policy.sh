@@ -26,11 +26,13 @@ LC_ALL=C awk '
     }
     return trim(s)
   }
-  function compact(s,    i, c, quoted, out) {
+  function compact(s,    i, c, delimiter, out) {
     for (i = 1; i <= length(s); i++) {
       c = substr(s, i, 1)
-      if (c == dq) quoted = !quoted
-      if (quoted || c !~ /[[:space:]]/) out = out c
+      if (delimiter || c !~ /[[:space:]]/) out = out c
+      if (delimiter && c == "\\") out = out substr(s, ++i, 1)
+      else if (c == delimiter) delimiter = ""
+      else if (!delimiter && (c == dq || c == "/")) delimiter = c
     }
     return out
   }
