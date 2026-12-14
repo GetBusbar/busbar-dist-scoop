@@ -437,6 +437,8 @@ reject checkver-replace-lookbehind release-full '.checkver = {"url":"https://get
 reject percent-encoded-stale-version release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.5%2E5/busbar-x86_64-pc-windows-msvc.zip"' 'url under architecture.64bit references version "1.5.5" instead of manifest version "1.6.0"'
 reject percent-encoded-wrong-arch release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-a%61rch64-pc-windows-msvc.zip"' 'wrong-architecture download asset under architecture.64bit'
 reject conflicting-arch-hashes-same-url release-full '.architecture.arm64 = {"url":.architecture["64bit"].url,"hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}' 'conflicting sha256 hashes for download url:'
+reject conflicting-toplevel-hashes-same-url toplevel '.url = [.url + "#/busbar.zip", .url + "#/extras.txt"] | .hash = [.hash, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]' 'conflicting sha256 hashes for download url:'
+reject stable-points-to-double-hyphen-rc-zip toplevel '.url = "https://getbusbar.com/download/busbar/busbar-1.6.0--rc.1-x86_64-pc-windows-msvc.zip"' 'url (top level, no architecture block) references version "1.6.0--rc.1" instead of manifest version "1.6.0"'
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||

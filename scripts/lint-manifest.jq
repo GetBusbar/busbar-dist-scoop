@@ -337,7 +337,7 @@ def url_embedded_versions($ver):
       (if ($ver | length) > 0 then
          gsub("(?<sep>\\A|[-_])[vV]?\($ver_re)(?=\\z|[-_]\($target_tok))"; .sep)
        else . end) |
-      scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!\($target_tok))[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)*(?:\\+[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*(?:-(?!\($target_tok))[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)*)?)(?=\\z|[-_])") |
+      scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!\($target_tok))-*[0-9A-Za-z]+(?:\\.-*[0-9A-Za-z]+)*)*(?:\\+-*[0-9A-Za-z]+(?:\\.-*[0-9A-Za-z]+)*(?:-(?!\($target_tok))-*[0-9A-Za-z]+(?:\\.-*[0-9A-Za-z]+)*)*)?)(?=\\z|[-_])") |
       .[0] | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end))
   ] | unique;
 def check_url_version($url; $ver; $where):
@@ -1007,21 +1007,25 @@ def check_architecture:
              elif ($root | has("bin") | not) then "missing bin\($where)"
              else empty end)
           end
-        end),
-      ([
-        (if ($root | has("url") and has("hash")) then
-           {u: [$root.url | download_urls], h: [$root.hash | download_urls]}
-         else empty end),
-        (to_entries[] | select((.key | valid_arch) and (.value | type == "object")) | .value |
-           {u: [(if .url == null then $root.url else .url end) | download_urls],
-            h: [(if .hash == null then $root.hash else .hash end) | download_urls]})
-        | select((.u | length) == (.h | length))
-        | range(0; .u | length) as $i
-        | select((.u[$i] | is_https_url) and (.h[$i] | is_sha256))
-        | {url: (.u[$i] | split("#")[0]), hash: .h[$i]}
-      ] | group_by(.url)[] | select(([.[].hash] | unique | length) > 1) |
-        "conflicting sha256 hashes for download url: \(.[0].url | display)")
+        end)
     end);
+
+def check_conflicting_url_hashes:
+  . as $root |
+  [
+    (if has("url") and has("hash") then
+       {u: [.url | download_urls], h: [.hash | download_urls]}
+     else empty end),
+    (select(.architecture | type == "object") | .architecture |
+       to_entries[] | select((.key | valid_arch) and (.value | type == "object")) | .value |
+       {u: [(if .url == null then $root.url else .url end) | download_urls],
+        h: [(if .hash == null then $root.hash else .hash end) | download_urls]})
+    | select((.u | length) == (.h | length))
+    | range(0; .u | length) as $i
+    | select((.u[$i] | is_https_url) and (.h[$i] | is_sha256))
+    | {url: (.u[$i] | split("#")[0]), hash: .h[$i]}
+  ] | group_by(.url)[] | select(([.[].hash] | unique | length) > 1) |
+    "conflicting sha256 hashes for download url: \(.[0].url | display)";
 
 def check_manifest:
   unknown_fields(["version", "description", "homepage", "license", "url", "hash", "bin",
@@ -1046,6 +1050,7 @@ def check_manifest:
   check_checkver,
   check_autoupdate,
   (if has("bin") then check_bin(.bin; "") else empty end),
+  check_conflicting_url_hashes,
   (if has("architecture") then
      check_architecture,
      (select(.architecture | objects | has("32bit") and has("64bit") and has("arm64") | not) |
