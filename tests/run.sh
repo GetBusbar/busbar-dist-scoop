@@ -109,6 +109,13 @@ accept() {
   fixture "$1" "$2" "$3"
   expect_pass "$1" "$work"
 }
+# Validate a generic (non-busbar.json) manifest alongside busbar.json in a bucket.
+accept_generic() {
+  mkdir -p "$work/$1" &&
+    cp "$fx/release-full/busbar.json" "$work/$1/busbar.json" &&
+    jq "$3" "$fx/$2/busbar.json" > "$work/$1/pkg.json" || exit 1
+  expect_pass "$1" "$work"
+}
 
 # The app, separators, sanitized URL and .download take 63 characters.
 cache_url='.url = "https://getbusbar.com/busbar.zip?x=1#/payload.zip"'
@@ -403,6 +410,10 @@ reject arm64-toplevel toplevel '.url = "https://getbusbar.com/download/busbar/1.
 reject i586-under-64bit release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-i586-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-i586-pc-windows-msvc.zip"' "wrong-architecture download asset"
 reject unexpanded-placeholder-url release-full '.architecture["64bit"].url = .autoupdate.architecture["64bit"].url' "url under architecture.64bit contains an unexpanded placeholder"
 reject unapproved-download-host toplevel '.url = "https://127.0.0.1/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-dotdot-host-bypass toplevel '.url = "https://github.com/GetBusbar/../attacker/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-pct-dotdot-host-bypass toplevel '.url = "https://github.com/GetBusbar/%2e%2e/attacker/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject autoupdate-unapproved-host release-full '.autoupdate.architecture["64bit"].url = "https://evil.example/v$version/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must use an approved Busbar download host"
+reject autoupdate-custom-match-busbar release-full '.checkver = "v([0-9.]+)-(?<build>[0-9]+)" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$matchBuild/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must not depend on custom checkver captures"
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||
@@ -561,7 +572,7 @@ capture_downloads='
   .url = [.url, "https://getbusbar.com/docs.zip"] | .hash = [.hash, .hash] |
   .autoupdate.url = ["https://getbusbar.com/$version/$matchAsset.zip", "https://getbusbar.com/$version/$matchDocs.zip"]
 '
-accept distinct-autoupdate-captures toplevel "$capture_downloads"
+accept_generic distinct-autoupdate-captures toplevel "$capture_downloads"
 reject duplicate-autoupdate-capture toplevel "$capture_downloads | .autoupdate.url[1] = .autoupdate.url[0]" \
   "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-duplicate-filename toplevel '
@@ -621,7 +632,7 @@ reject autoupdate-capture-tail-collision toplevel '
   .checkver = {url: "https://getbusbar.com/latest.json", re: "v([0-9.]+)-(?<TAIL>[0-9]+)"} |
   .autoupdate.url = "https://getbusbar.com/$version/busbar.exe"
 ' 'checkver capture collides with built-in autoupdate substitution $matchTAIL'
-accept autoupdate-named-match toplevel '
+accept_generic autoupdate-named-match toplevel '
   .checkver = "v([0-9.]+)-(?<build>[0-9]+)-(?<bUiLd_ID>[0-9]+)" |
   .autoupdate.url = "https://getbusbar.com/$matchHeadwin/$matchTailwin/$match1win/$matchBuildwin/$matchBuild_ID/$version/busbar.exe"
 '
@@ -632,7 +643,7 @@ reject autoupdate-named-match-case toplevel '
 reject autoupdate-version-case toplevel '
   .autoupdate.url = "https://getbusbar.com/$Versionwin/busbar.exe"
 ' 'url under autoupdate must contain the $version placeholder'
-accept autoupdate-quoted-named-match toplevel '
+accept_generic autoupdate-quoted-named-match toplevel '
   .checkver = {url: "https://getbusbar.com/latest.json", re: "v([0-9.]+)-(?\u0027Build\u0027[0-9]+)"} |
   .autoupdate.url = "https://getbusbar.com/$matchBuild/$version/busbar.exe"
 '
@@ -692,8 +703,8 @@ reject update-hash-sourceforge-auto release-full "$sourceforge_update | del(.aut
   "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
 reject update-hash-sourceforge-download-mode release-full "$sourceforge_update"' | .autoupdate.hash = {mode: "download"}' \
   "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
-accept update-hash-sourceforge-checksum-override release-full "$sourceforge_update"' | .autoupdate.hash = {mode: "download", url: "$url.sha256"}'
-accept update-hash-sourceforge-nonproject-url release-full '
+accept_generic update-hash-sourceforge-checksum-override release-full "$sourceforge_update"' | .autoupdate.hash = {mode: "download", url: "$url.sha256"}'
+accept_generic update-hash-sourceforge-nonproject-url release-full '
   .autoupdate.architecture["64bit"].url = "https://sourceforge.net/busbar/$version/busbar.zip" |
   del(.autoupdate.hash)
 '
@@ -705,7 +716,7 @@ for host in GitHub FossHub; do
   host_update=".autoupdate.architecture[\"64bit\"].url = \"$url\""
   reject "update-hash-$host-auto" release-full "$host_update" \
     "autoupdate.hash automatically selects $host hashing"
-  accept "update-hash-$host-download-override" release-full "$host_update"' | .autoupdate.hash.url = "$url.sha256"'
+  accept_generic "update-hash-$host-download-override" release-full "$host_update"' | .autoupdate.hash.url = "$url.sha256"'
 done
 accept update-urls-literal-dollar release-full '
   .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$/busbar-x86_64-pc-windows-msvc.zip" |
@@ -740,9 +751,9 @@ reject update-hash-current-version release-full '
 ' "autoupdate.hash.url must be an https:// URL after expansion"
 github_update='.homepage = "https://github.com/busbar/busbar" | .checkver = "github" |
   .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/$match1/busbar.zip"'
-accept github-update-match-one release-full "$github_update"
-accept github-object-update-match-one release-full "$github_update"' | .checkver = {github: .homepage}'
-accept github-object-replace-match-one release-full "$github_update"' | .checkver = {github: .homepage, replace: "$1"}'
+accept_generic github-update-match-one release-full "$github_update"
+accept_generic github-object-update-match-one release-full "$github_update"' | .checkver = {github: .homepage}'
+accept_generic github-object-replace-match-one release-full "$github_update"' | .checkver = {github: .homepage, replace: "$1"}'
 reject github-object-replace-match-two release-full "$github_update"' | .checkver = {github: .homepage, replace: "$2"}' \
   'checkver.replace references nonexistent capture group "2"'
 reject github-update-match-two release-full "$github_update"' |

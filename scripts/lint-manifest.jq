@@ -254,7 +254,9 @@ def is_non_windows_download:
     test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z")
   );
 def is_approved_busbar_download_url:
-  test("\\Ahttps://(?:getbusbar\\.com(?::[0-9]+)?/|github\\.com/GetBusbar/)"; "i");
+  test("\\Ahttps://(?:getbusbar\\.com(?::[0-9]+)?/|github\\.com/GetBusbar/)"; "i") and
+  ((split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; ""; "i") | split("/")) |
+    all(test("\\A(?:\\.|%2e){1,2}\\z"; "i") | not));
 def is_wrong_arch_download($where):
   [url_source_filename, download_filename] | any(
     if ($where | test("arm64")) then
@@ -315,7 +317,7 @@ def check_download_contents($url; $bin; $extract_dir; $where):
     ($urls[] | select(has_unresolved_placeholder) |
       "url\($where) contains an unexpanded placeholder: \(. | display)")
    else empty end),
-  (if ($where | contains("autoupdate") | not) and (($file | split("/") | last) == "busbar.json") then
+  (if (($file | split("/") | last) == "busbar.json") then
     ($urls[] | select(is_approved_busbar_download_url | not) |
       "url\($where) must use an approved Busbar download host (getbusbar.com or github.com/GetBusbar): \(. | display)")
    else empty end),
@@ -824,6 +826,11 @@ def check_update_fields($where; $target; $root; $root_update; $captures; $curren
     (.url | if type == "array" then .[] else . end |
       select(is_https_url and (contains("$version") | not)) |
       "url under \($where) must contain the $version placeholder"),
+    (if (($file | split("/") | last) == "busbar.json") then
+      (.url | download_urls | strings |
+        select(test("\\$match(?!Head|Tail)[A-Za-z0-9_]+")) |
+        "url under \($where) must not depend on custom checkver captures (breaks pinned-version installs): \(. | display)")
+     else empty end),
     (if ($manifest_url | type == "string" or type == "array") and
         (.url | type == "string" or type == "array") and
         (.url | download_count) != ($manifest_url | download_count) then
