@@ -306,30 +306,25 @@ def check_bin($val; $where):
   end;
 def bin_targets:
   download_urls | if type == "array" then .[0] else . end | strings;
-def url_embedded_versions($want):
-  ($want | gsub("\\."; "\\.")) as $want_re |
+def url_embedded_versions($ver):
+  ($ver | split("+")[0]) as $want_base |
   (split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0))) as $segs |
   [
     # Directory segments: exact tag/version segment like /v1.6.0/, /1.6.0-rc.1/, or /v1.6.0+build.1/.
     ($segs[:-1][] |
-      capture("\\A[vV]?(?<ver>(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?)(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?\\z") |
-      .ver | select(. != $want)),
-    # Filename segment: ignore exact matches of $want (including custom hyphenated prereleases),
-    # then flag any other embedded X.Y.Z (and explicit prerelease tokens) without misreading
-    # platform/arch suffixes (e.g. -windows, -x86_64) as semver prereleases.
+      capture("\\A[vV]?(?<ver>(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)\\z") |
+      .ver | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end)),
+    # Filename segment: extract embedded X.Y.Z plus any non-platform/arch prerelease segments
+    # and optional +build metadata without misreading target suffixes (e.g. -windows, -x86_64).
     (($segs[-1] // "") |
       sub("(?:\\.tar\\.(?:gz|xz|bz2|zst)|\\.(?:zip|exe|msi|7z|rar|nupkg|tgz|txz|tbz2|whl))\\z"; ""; "i") |
-      (if ($want | length) > 0 then
-         gsub("(?<sep>\\A|[-_])[vV]?\($want_re)(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?=\\z|[-_](?!(?i:alpha|beta|rc|pre|dev|nightly|preview)(?:[._-]|\\z|[0-9])))"; .sep)
-       else . end) |
-      scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?i:alpha|beta|rc|pre|dev|nightly|preview)(?:\\.[0-9A-Za-z]+|[0-9]+)*)?)(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?=\\z|[-_])") |
-      .[0] | select(. != $want))
+      scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!(?i:(?:windows|win(?:32|64)?|x86(?:[_-]?64)?|x64|amd64|i[3-6]86|aarch64|arm(?:64|32|v[0-9]+[a-z0-9]*)?|pc|msvc|gnu|mingw|cygwin|static|portable|setup|installer|bin|cli)(?:\\z|[-_])))[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)*(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)(?=\\z|[-_])") |
+      .[0] | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end))
   ] | unique;
 def check_url_version($url; $ver; $where):
   select($ver | is_semver) |
-  ($ver | split("+")[0]) as $want |
   ($url | download_urls | strings | select(is_https_url) |
-    url_embedded_versions($want)[] |
+    url_embedded_versions($ver)[] |
     "url\($where) references version \(. | display) instead of manifest version \($ver | display)");
 def check_download_contents($url; $bin; $extract_dir; $where):
   [$url | download_urls] as $urls |
