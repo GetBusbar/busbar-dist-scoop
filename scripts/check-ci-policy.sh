@@ -516,11 +516,12 @@ LC_ALL=C awk '
       parallel_indent = indent
     if (parallel_indent && !in_matrix && s == field && key == "matrix" && value == "")
       matrix_indent = indent
+    parallel_flow_mapping = (job_property && key == "parallel" && value ~ /^\{/)
     variable_mapping = key == "variables" && (value == "" || value ~ /^\{/)
     if (variable_mapping && !in_variables)
       variables_indent = indent + length(s) - length(field)
     if (!inside_flow) {
-      flow_policy_mapping = (value ~ /^\{/ && !in_variables && !variable_mapping && !in_matrix)
+      flow_policy_mapping = (value ~ /^\{/ && !in_variables && !variable_mapping && !in_matrix && !parallel_flow_mapping)
       if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
           (flow_policy_mapping && flow_policy_key)))
         report(NR, "CI policy fields must use block mappings")
