@@ -393,6 +393,17 @@ accept checkver-lookbehind-hyphen toplevel '.checkver = "(?<=busbar-v)([0-9.]+)"
 reject checkver-balancing-angle toplevel '.checkver = "(?<foo-bar>1) ([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-balancing-quote toplevel ".checkver = \"(?'foo-bar'1) ([0-9.]+)\"" "checkver string must be a non-empty regex or github shorthand"
 reject checkver-python-named toplevel '.checkver = "(?P<version>[0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+reject busbar-missing-shim release-full '.bin = [["busbar.exe", "busbar-preview"]]' "busbar.json must expose a busbar shim"
+reject linux-tarball-release release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-x86_64-unknown-linux-gnu.tar.gz" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-x86_64-unknown-linux-gnu.tar.gz"' "non-Windows download asset"
+reject macos-zip-release release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-apple-darwin.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-aarch64-apple-darwin.zip"' "non-Windows download asset"
+mkdir -p "$work/no-busbar-pkg" || exit 1
+cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
+if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fq "populated bucket must contain busbar.json"; then
+  echo "FAIL: populated bucket without busbar.json must be refused: $out"
+  fail=1
+fi
+echo "ok: populated bucket without busbar.json refused"
 accept checkver-regex-comment toplevel '.checkver = "v([0-9.]+)(?# a++)"'
 reject checkver-string-case-collision toplevel '.checkver = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
 reject checkver-object-case-collision release-full 'del(.checkver.jsonpath) | .checkver.regex = "([0-9.]+)-(?<build>[0-9]+)-(?<Build>[0-9]+)"' "checkver capture names collide case-insensitively"
@@ -777,11 +788,11 @@ reject overlong-implicit-shim toplevel '.bin = (("a" * 251) + ".exe")' "bin shim
 reject empty-implicit-shim toplevel '.bin = ".exe"' "empty derived bin shim name"
 accept dot-exe-explicit-shim toplevel '.bin = [[".exe", "busbar"]]'
 reject overlong-explicit-shim toplevel '.bin = [["busbar.exe", (("a" * 247) + ".exe")]]' "bin shim filename exceeds 255 characters"
-accept max-length-components toplevel '.extract_dir = ("a" * 255) | .bin = (("a" * 250) + ".exe")'
+accept max-length-components toplevel '.extract_dir = ("a" * 255) | .bin = ["busbar.exe", (("a" * 250) + ".exe")]'
 reject reserved-nested-extract-directory toplevel '.extract_dir = "sub/prn.txt"' "unsafe path in extract_dir"
 reject reserved-update-extract-directory release-full '.autoupdate.extract_dir = "NUL/$version"' "unsafe path in extract_dir under autoupdate"
 reject reserved-update-extract-stem release-full '.autoupdate.extract_dir = "sub/NUL.$version"' "unsafe path in extract_dir under autoupdate"
-accept non-reserved-shim toplevel '.bin = [["bin/COM10.exe", "AUXiliary"]]'
+accept non-reserved-shim toplevel '.bin = ["busbar.exe", ["bin/COM10.exe", "AUXiliary"]]'
 reject duplicate-shim-target toplevel '.bin = ["bin/busbar.exe", "tools/busbar.exe"]' "duplicate bin shim name"
 reject duplicate-shim-alias toplevel '.bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar"]]' "duplicate bin shim name"
 accept override-shim-architecture release-full '.architecture["64bit"].bin = [["tools/other.exe", "Busbar.EXE"]]'

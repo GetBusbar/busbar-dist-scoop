@@ -177,6 +177,7 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
   tr_bin=$7
   fail=0
   found=
+  has_busbar=0
 
   # Enumerate existing entries once so collision checks and validation inspect
   # the same set and a manifest removed after enumeration fails loudly.
@@ -258,7 +259,10 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
         else
           "$jq_bin" -ers --arg file "$f" -f "$filter" -- "$snap" 2>/dev/null
           case $? in
-            0) found=1; continue ;;
+            0)
+              found=1
+              [ "$rel" = "busbar.json" ] && has_busbar=1
+              continue ;;
             1) ;;
             4|5) report "not valid JSON" ;;
             *) report "jq could not validate manifest" ;;
@@ -286,7 +290,13 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
     esac
   done
   [ "$fail" = 0 ] || exit 1
-  [ -z "$found" ] || exit 0
+  if [ -n "$found" ]; then
+    if [ "$has_busbar" = 0 ]; then
+      printf "%s: populated bucket must contain busbar.json\n" "$display_dir" >&2
+      exit 1
+    fi
+    exit 0
+  fi
   if [ "$require_manifests" = 1 ]; then
     printf "%s: no manifests found in %s/\n" "$display_dir" "$display_dir" >&2
     exit 1
