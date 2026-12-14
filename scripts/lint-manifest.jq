@@ -21,6 +21,7 @@ def is_semver:
   (type == "string") and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
 def is_https_url:
   (type == "string") and
+  (contains("\\") | not) and
   (test("[\\x00-\\x1f\\x7f]") | not) and
   ([capture("\\Ahttps://(?<host>[A-Za-z0-9.-]+)(?::(?<port>[0-9]+))?([/?#][^[:space:]]*)?\\z")][0] as $url |
     $url != null and
@@ -80,8 +81,19 @@ def check_hash($val; $where):
     "hash\($where) must be a 64-char lowercase hex sha256 string or array"
   end;
 def download_count: if type == "array" then length else 1 end;
-def check_url_hash_pair($o; $where):
+def check_cache_filename($version; $where):
+  select($version | is_semver) |
+  (if type == "array" then .[] else . end) |
+  select(is_https_url) |
+  ($file | split("/") | last | sub("\\.json$"; "")) as $app |
+  # Scoop checks the legacy cache path using the full URL and .NET's \w.
+  gsub("(?:[^\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}.\\-]|[\\x{10000}-\\x{10FFFF}])+"; "_") |
+  "\($app)#\($version)#\(.).download" |
+  select(length > 255) |
+  "Scoop temporary cache filename exceeds 255 characters\($where)";
+def check_url_hash_pair($o; $where; $version):
   (if ($o | has("url")) and ($o.url != null) and ($o.url != "") then check_url($o.url; $where) else "missing url\($where)" end),
+  ($o.url | check_cache_filename($version; $where)),
   (if ($o | has("hash")) and ($o.hash != null) and ($o.hash != "") then check_hash($o.hash; $where) else "missing hash\($where)" end),
   (if ($o | has("url")) and ($o | has("hash"))
       and ((($o.url | type) == "string") or (($o.url | type) == "array"))
@@ -177,17 +189,22 @@ def check_license:
     "license must be a non-empty string or object"
   end;
 def has_oniguruma_syntax:
-  "\\\\(?:[xo]\\{[^}]*\\}|[pP]\\{[^}]*\\}|[\\s\\S])" as $escape |
   "(?:L[ultmo]?|M[nce]?|N[dlo]?|P[cdseifo]?|S[mcko]?|Z[slp]?|C[cfson]?)" as $category |
-  "\\\\(?:[KRXhHOgQ]|[xo]\\{[^}]*\\}|[pP]\\{(?!\($category)\\})[^}]*\\})" as $unsupported_escape |
+  "(?:c[A-Za-z]|[pP]\\{\($category)\\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})" as $shared_payload |
+  "k<\\w+>" as $named_backref |
+  "\\\\(?:\($shared_payload)|\($named_backref)|[\\s\\S])" as $escape |
+  "\\\\(?:\($shared_payload)|[abdefnrstvwDSW])" as $class_escape |
+  "(?:\($class_escape)|\\\\(?:[ABGZz]|\($named_backref)))" as $allowed_escape |
   "\\[:\\^?[A-Za-z]+:\\]" as $posix_class |
   "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
   "\\(\\?~" as $absent_group |
   # Consume escaped characters and character classes before checking group and quantifier syntax.
   any(scan("\($escape)|\\[\\^?\\]?(?:\($escape)|\($posix_class)|[^\\\\\\]])*\\]|\($possessive)|\($absent_group)");
-    test("\\A(?:\($unsupported_escape)|\($possessive)|\($absent_group))\\z") or
+    (test("\\A\\\\[A-Za-z]") and (test("\\A\($allowed_escape)\\z") | not)) or
+    test("\\A(?:\($possessive)|\($absent_group))\\z") or
     (startswith("[") and any(scan("\($escape)|\($posix_class)");
-      test("\\A(?:\($unsupported_escape)|\($posix_class))\\z"))));
+      (test("\\A\\\\[A-Za-z]") and (test("\\A\($class_escape)\\z") | not)) or
+      test("\\A\($posix_class)\\z"))));
 def is_regex:
   is_nonempty_str and (has_oniguruma_syntax | not) and
   (. as $pattern | try ("" | test($pattern) | true) catch false);
@@ -428,7 +445,7 @@ def check_update_fields($where; $target):
 def check_autoupdate:
   if has("autoupdate") then
     . as $manifest |
-    .autoupdate |
+    .autoupdate | . as $update |
     if type != "object" then "autoupdate must be an object"
     else
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
@@ -445,8 +462,7 @@ def check_autoupdate:
       (if ($manifest | has("url") or has("hash")) and (has("url") | not) then
         "missing root url under autoupdate"
        else empty end),
-      (. as $update |
-        $manifest.architecture | objects | to_entries[] | select(.key | valid_arch) |
+      ($manifest.architecture | objects | to_entries[] | select(.key | valid_arch) |
         select(.value | type == "object" and .url != null) |
         .key as $arch |
         select(([$update.architecture | objects | .[$arch] | objects | select(has("url"))] | length) == 0) |
@@ -467,8 +483,8 @@ def check_autoupdate:
               (if ($manifest | has("hash")) and has("hash") then
                 "hash under \($where) is ignored when the manifest has a root hash"
                else empty end),
-              (if ($manifest | has("extract_dir")) and has("extract_dir") then
-                "extract_dir under \($where) is ignored when the manifest has a root extract_dir"
+              (if ($update | has("extract_dir")) and has("extract_dir") then
+                "extract_dir under \($where) is ignored when autoupdate has a root extract_dir"
                else empty end),
               (if ($manifest | has("url")) and has("url") then
                 "url under \($where) is ignored when the manifest has a root url"
@@ -489,7 +505,7 @@ def check_autoupdate:
 
 def check_architecture:
   . as $root |
-  (if has("url") or has("hash") then check_url_hash_pair(.; "") else empty end),
+  (if has("url") or has("hash") then check_url_hash_pair(.; ""; .version) else empty end),
   (.architecture |
     if type != "object" or length == 0 then "architecture must be a non-empty object"
     else
@@ -505,7 +521,7 @@ def check_architecture:
           else
             unknown_fields(["url", "hash", "bin", "extract_dir"]; "architecture." + $arch),
             check_url_hash_pair({url: (if .url == null then $root.url else .url end),
-                                 hash: (if .hash == null then $root.hash else .hash end)}; $where),
+                                 hash: (if .hash == null then $root.hash else .hash end)}; $where; $root.version),
             check_extract_field(.; "extract_dir"; $where; "\\A[A-Za-z0-9._-]+\\z"),
             (if has("bin") then
                check_bin(.bin; $where)
@@ -520,7 +536,6 @@ def check_manifest:
                   "extract_dir", "architecture", "checkver", "autoupdate", "notes"]; "manifest"),
   (if .version == null or .version == "" then "missing version"
    elif (.version | is_semver | not) then "version must be valid semver: \(.version | display)"
-   elif (.version | length) > 255 then "version must be at most 255 characters"
    else empty end),
   (if .description == null or .description == "" then "missing description"
    elif (.description | is_nonempty_str | not) then "description must be a non-empty string"
@@ -541,7 +556,7 @@ def check_manifest:
   (if has("bin") then check_bin(.bin; "") else empty end),
   (if has("architecture") then check_architecture
    else
-     check_url_hash_pair(.; " (top level, no architecture block)"),
+     check_url_hash_pair(.; " (top level, no architecture block)"; .version),
      (if has("bin") then empty else "missing bin" end)
    end);
 

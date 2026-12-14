@@ -97,8 +97,10 @@ accept() {
   expect_pass "$1" "$work"
 }
 
-accept max-version-length toplevel '.version = "1.6.0+" + ("a" * 249)'
-reject oversized-version toplevel '.version = "1.6.0+" + ("a" * 250)' "version must be at most 255 characters"
+# The app, separators, sanitized URL and .download take 63 characters.
+cache_url='.url = "https://getbusbar.com/busbar.zip?x=1#/payload.zip"'
+accept max-cache-filename toplevel "$cache_url"' | .version = "1.6.0+" + ("a" * 186)'
+reject oversized-cache-filename toplevel "$cache_url"' | .version = "1.6.0+" + ("a" * 187)' "Scoop temporary cache filename exceeds 255 characters"
 
 escaped_dir=$(printf 'escaped-"\\\n\302\205\342\200\250')
 accept "$escaped_dir/pass" toplevel '.'
@@ -238,6 +240,8 @@ accept array-download toplevel '.url = [.url, "https://getbusbar.com/README.txt"
 reject duplicate-download-url toplevel '.url = [.url, .url] | .hash = [.hash, ("1" * 64)]' "duplicate url"
 reject overflow-port toplevel '.url = "https://getbusbar.com:65536/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 reject zero-port toplevel '.url = "https://getbusbar.com:0/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
+reject url-backslash-query toplevel '.url += "?x=a\\b"' "url (top level, no architecture block) must be an https:// URL"
+reject url-backslash-fragment toplevel '.url += "#a\\b/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 accept valid-ports toplevel '.url = ["https://getbusbar.com:443/busbar.zip", "https://getbusbar.com:8443/README.txt"] | .hash = [.hash, .hash]'
 accept inherited-download toplevel '.architecture = {"64bit":{"extract_dir":"bin"}}'
 accept inherited-url toplevel '.architecture = {"64bit":{"hash":.hash}}'
@@ -272,7 +276,7 @@ reject checkver-url release-full '.checkver = .checkver.url' "checkver regex mus
 reject checkver-empty release-full '.checkver = " "' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-invalid-regex release-full '.checkver = "["' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-oniguruma-escape toplevel '.checkver = "v\\K([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
-for escape in '\p{Greek}' '\P{Greek}' '\x{2E}' '\o{56}' '\Q.\E'; do
+for escape in '\j' '\p{Greek}' '\P{Greek}' '\x{2E}' '\o{56}' '\Q.\E'; do
   for pattern in "$escape" "[$escape]"; do
     reject checkver-oniguruma-escape toplevel \
       ".checkver = $(jq -n --arg prefix "$pattern" '$prefix + "([0-9.]+)"')" \
@@ -281,6 +285,7 @@ for escape in '\p{Greek}' '\P{Greek}' '\x{2E}' '\o{56}' '\Q.\E'; do
 done
 accept checkver-unicode-category toplevel '.checkver = "(\\p{Nd}+)"'
 accept checkver-unicode-category-in-class toplevel '.checkver = "([\\p{Nd}]+)"'
+accept checkver-shared-escapes toplevel '.checkver = "\\A(?<version>[\\b\\cA\\u002e\\x2e\\d]+)\\k<version>\\z"'
 reject checkver-oniguruma-absent-group toplevel '.checkver = "(?~x)([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
 accept checkver-literal-absent-group-marker toplevel '.checkver = "[(?~]([0-9.]+)"'
 accept checkver-absent-group-marker-after-class-bracket toplevel '.checkver = "[](?~]([0-9.]+)"'
@@ -407,7 +412,9 @@ reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
 reject root-update-extract-with-override release-full '.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
 accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"'
-reject arch-update-extract-with-root release-full '.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-win-$version"' "extract_dir under autoupdate.architecture.64bit is ignored when the manifest has a root extract_dir"
+arch_update_extract_with_root='.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-win-$version"'
+accept arch-update-extract-with-root release-full "$arch_update_extract_with_root"
+reject arch-update-extract-with-root-update release-full "$arch_update_extract_with_root"' | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate.architecture.64bit is ignored when autoupdate has a root extract_dir"
 reject root-update-extract-count release-full '.extract_dir = ["bin", "doc"] | .autoupdate.extract_dir = "bin-$version"' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate"
 reject arch-update-extract-count release-full '.architecture["64bit"].extract_dir = ["bin", "doc"] | .autoupdate.architecture["64bit"].extract_dir = ["bin-$version"]' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate.architecture.64bit"
 reject root-update-extract-wrong-scope release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate requires extract_dir at the corresponding manifest scope"
@@ -423,7 +430,7 @@ reject overlong-download-leaf toplevel '.url = ("https://getbusbar.com/" + ("a" 
 reject overlong-relative-segment toplevel '.extract_dir = ("sub/" + ("a" * 256) + "/bin")' "unsafe path in extract_dir"
 reject overlong-implicit-shim toplevel '.bin = (("a" * 251) + ".exe")' "bin shim filename exceeds 255 characters"
 reject overlong-explicit-shim toplevel '.bin = [["busbar.exe", (("a" * 247) + ".exe")]]' "bin shim filename exceeds 255 characters"
-accept max-length-components toplevel '.url = ("https://getbusbar.com/" + ("a" * 255)) | .extract_dir = ("a" * 255) | .bin = (("a" * 250) + ".exe")'
+accept max-length-components toplevel '.extract_dir = ("a" * 255) | .bin = (("a" * 250) + ".exe")'
 reject reserved-nested-extract-directory toplevel '.extract_dir = "sub/prn.txt"' "unsafe path in extract_dir"
 reject reserved-update-extract-directory release-full '.autoupdate.extract_dir = "NUL/$version"' "unsafe path in extract_dir under autoupdate"
 reject reserved-update-extract-stem release-full '.autoupdate.extract_dir = "sub/NUL.$version"' "unsafe path in extract_dir under autoupdate"
@@ -794,21 +801,30 @@ done
 
 # Exercise the streaming ceiling and curl status without contacting the release host.
 mkdir "$work/download" "$work/mock-bin" || exit 1
+cat > "$work/mock-bin/uname" <<'EOF_UNAME'
+#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = -sm ] || exit 1
+printf '%s\n' "$MOCK_PLATFORM"
+EOF_UNAME
 cat > "$work/mock-bin/curl" <<'EOF_CURL'
 #!/bin/sh
 limit=
+url=
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --max-filesize ]; then
     limit=$2
     shift
+  elif [ "$#" -eq 1 ]; then
+    url=$1
   fi
   shift
 done
 [ "$limit" = 20971520 ] || exit 2
+[ "$url" = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$EXPECTED_ASSET" ] || exit 2
 case "$DOWNLOAD_CASE" in
   oversized) head -c "$((limit + 4096))" /dev/zero ;;
   interrupted) printf '%s' partial; exit 18 ;;
-  complete|bad-checksum) printf '%s' complete ;;
+  complete|bad-checksum|wc-failure) printf '%s' complete ;;
 esac
 EOF_CURL
 cat > "$work/mock-bin/wc" <<'EOF_WC'
@@ -818,6 +834,7 @@ if [ "$DOWNLOAD_CASE" = oversized ]; then
   printf '%s\n' "$bytes" > capped-download-size
 fi
 printf '%s\n' "$bytes"
+[ "$DOWNLOAD_CASE" != wc-failure ]
 EOF_WC
 cat > "$work/mock-bin/sha256sum" <<'EOF_CHECKSUM'
 #!/bin/sh
@@ -840,10 +857,12 @@ awk -v expected="$sum  jq.download" '
 : > checksum-called
 [ "$DOWNLOAD_CASE" != bad-checksum ]
 EOF_CHECKSUM
-chmod +x "$work/mock-bin/curl" "$work/mock-bin/sha256sum" "$work/mock-bin/wc" || exit 1
+chmod +x "$work/mock-bin/"* || exit 1
 REAL_WC=$(command -v wc) || exit 1
-export REAL_WC
-for download_case in oversized interrupted; do
+MOCK_PLATFORM='Linux x86_64'
+EXPECTED_ASSET=jq-linux-amd64
+export REAL_WC MOCK_PLATFORM EXPECTED_ASSET
+for download_case in oversized interrupted wc-failure; do
   if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE="$download_case" \
       sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) ||
     [ -e "$work/download/checksum-called" ] || [ -e "$work/download/jq.download" ] ||
@@ -866,22 +885,32 @@ if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=bad-checksum \
   fail=1
 fi
 rm -f "$work/download/checksum-called" || exit 1
-if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
-    sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) &&
-  [ -f "$work/download/checksum-called" ] && [ -x "$work/download/jq" ] &&
-  [ "$(cat "$work/download/jq")" = complete ]; then
-  echo "ok: jq bootstrap checks a completed download before installing it"
-else
-  echo "FAIL: jq bootstrap must accept a completed transfer with a passing checksum: $out"
-  fail=1
-fi
+for platform in 'Darwin arm64' 'Darwin x86_64' 'Linux aarch64' 'Linux x86_64'; do
+  case "$platform" in
+    'Darwin arm64')  expected_asset=jq-macos-arm64 ;;
+    'Darwin x86_64') expected_asset=jq-macos-amd64 ;;
+    'Linux aarch64') expected_asset=jq-linux-arm64 ;;
+    'Linux x86_64')  expected_asset=jq-linux-amd64 ;;
+  esac
+  rm -f "$work/download/checksum-called" "$work/download/jq" || exit 1
+  if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
+      MOCK_PLATFORM="$platform" EXPECTED_ASSET="$expected_asset" \
+      sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) &&
+    [ -f "$work/download/checksum-called" ] && [ -x "$work/download/jq" ] &&
+    [ "$(cat "$work/download/jq")" = complete ]; then
+    echo "ok: jq bootstrap selects and checks $expected_asset for $platform"
+  else
+    echo "FAIL: jq bootstrap must select and check $expected_asset for $platform: $out"
+    fail=1
+  fi
+done
 
 mkdir "$work/shasum-bin" "$work/shasum-download" || exit 1
-for utility in awk chmod head mv rm uname; do
+for utility in awk chmod head mv rm; do
   utility_path=$(command -v "$utility") || exit 1
   ln -s "$utility_path" "$work/shasum-bin/$utility" || exit 1
 done
-for mock in curl wc; do
+for mock in curl uname wc; do
   ln -s "$work/mock-bin/$mock" "$work/shasum-bin/$mock" || exit 1
 done
 ln -s "$work/mock-bin/sha256sum" "$work/shasum-bin/shasum" || exit 1
