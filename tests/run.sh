@@ -193,8 +193,8 @@ raw_manifest missing-json-comma toplevel '1a\
 '
 expect_fail missing-json-comma "not valid JSON" "$work"
 accept sibling-json-objects release-full '
-  .architecture.arm64 = .architecture["64bit"] |
-  .autoupdate.architecture.arm64 = .autoupdate.architecture["64bit"] |
+  .architecture.arm64 = (.architecture["64bit"] | .url |= sub("x86_64"; "aarch64")) |
+  .autoupdate.architecture.arm64 = (.autoupdate.architecture["64bit"] | .url |= sub("x86_64"; "aarch64")) |
   .notes = ["Infinity and nan are valid text", "a quote: \" and a backslash: \\"]
 '
 # The manifest schema has no arrays of objects, so test the stream check directly.
@@ -367,7 +367,7 @@ accept inherited-download toplevel '.architecture = {"64bit":{"extract_dir":"bin
 accept inherited-url toplevel '.architecture = {"64bit":{"hash":.hash}}'
 accept inherited-hash toplevel '.architecture = {"64bit":{"url":.url}}'
 accept inherited-null-download toplevel '.architecture = {"64bit":{"url":null,"hash":null}}'
-accept inherited-64bit toplevel '.architecture = {"32bit":{}, "arm64":{}}'
+accept inherited-64bit toplevel '.url = "https://getbusbar.com/download/busbar/1.6.0/busbar-1.6.0-windows.zip" | .architecture = {"32bit":{}, "arm64":{}}'
 reject invalid-architecture arch '.architecture.x86_64 = .architecture["64bit"] | del(.architecture["64bit"])' "unsupported architecture:"
 reject missing-64bit arch '.architecture.arm64 = .architecture["64bit"] | del(.architecture["64bit"])' "missing effective 64bit download"
 reject invalid-architecture-entry arch '.architecture["64bit"] = []' "architecture.64bit must be an object"
@@ -394,8 +394,11 @@ reject checkver-balancing-angle toplevel '.checkver = "(?<foo-bar>1) ([0-9.]+)"'
 reject checkver-balancing-quote toplevel ".checkver = \"(?'foo-bar'1) ([0-9.]+)\"" "checkver string must be a non-empty regex or github shorthand"
 reject checkver-python-named toplevel '.checkver = "(?P<version>[0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
 reject busbar-missing-shim release-full '.bin = [["busbar.exe", "busbar-preview"]]' "busbar.json must expose a busbar shim"
+reject busbar-exe-alias-shim release-full '.bin = [["busbar.exe", "busbar.exe"]]' "busbar.json must expose a busbar shim"
 reject linux-tarball-release release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-x86_64-unknown-linux-gnu.tar.gz" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-x86_64-unknown-linux-gnu.tar.gz"' "non-Windows download asset"
 reject macos-zip-release release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-apple-darwin.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-aarch64-apple-darwin.zip"' "non-Windows download asset"
+reject macos-fragment-rename release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-apple-darwin.zip#/busbar.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-aarch64-apple-darwin.zip#/busbar.zip"' "non-Windows download asset"
+reject arm64-under-64bit release-full '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-aarch64-pc-windows-msvc.zip" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-aarch64-pc-windows-msvc.zip"' "wrong-architecture download asset"
 mkdir -p "$work/no-busbar-pkg" || exit 1
 cp "$fx/release-full/busbar.json" "$work/no-busbar-pkg/busbar-preview.json" || exit 1
 if out=$(sh "$lint" "$work/no-busbar-pkg" 2>&1) ||
@@ -795,7 +798,7 @@ reject reserved-update-extract-stem release-full '.autoupdate.extract_dir = "sub
 accept non-reserved-shim toplevel '.bin = ["busbar.exe", ["bin/COM10.exe", "AUXiliary"]]'
 reject duplicate-shim-target toplevel '.bin = ["bin/busbar.exe", "tools/busbar.exe"]' "duplicate bin shim name"
 reject duplicate-shim-alias toplevel '.bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar"]]' "duplicate bin shim name"
-accept override-shim-architecture release-full '.architecture["64bit"].bin = [["tools/other.exe", "Busbar.EXE"]]'
+accept override-shim-architecture release-full '.architecture["64bit"].bin = ["busbar.exe", ["tools/other.exe", "Busbar.EXE"]]'
 accept distinct-shim-architecture release-full '.architecture["64bit"].bin = ["bin/busbar.exe", ["tools/other.exe", "Busbar.EXE"]]'
 reject duplicate-explicit-shim-extension toplevel '.bin = ["busbar.exe.exe", ["other.exe", "busbar.exe"]]' "duplicate bin shim name"
 reject trailing-dot-bin toplevel '.bin = "payload./busbar.exe"' "unsafe path in bin"
