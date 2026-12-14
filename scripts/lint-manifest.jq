@@ -314,11 +314,15 @@ def url_embedded_versions($ver):
     ($segs[:-1][] |
       capture("\\A[vV]?(?<ver>(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)\\z") |
       .ver | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end)),
-    # Filename segment: extract embedded X.Y.Z plus any non-platform/arch prerelease segments
-    # and optional +build metadata without misreading target suffixes (e.g. -windows, -x86_64).
+    # Filename segment: strip exact matches of $ver followed by end-of-stem or a target/arch token,
+    # then flag any remaining embedded X.Y.Z (with prerelease/+build) that disagrees with $ver.
+    ($ver | gsub("(?<m>[.+])"; "\\" + .m)) as $ver_re |
     "(?i:(?:windows|win(?:32|64)?|x86(?:[_-]?64)?|x64|amd64|i[3-6]86|aarch64|arm(?:64|32|v[0-9]+[a-z0-9]*)?|pc|msvc|gnu|mingw|cygwin|static|portable|setup|installer|bin|cli)(?:\\z|[-_]))" as $target_tok |
     (($segs[-1] // "") |
       sub("(?:\\.tar\\.(?:gz|xz|bz2|zst)|\\.(?:zip|exe|msi|7z|rar|nupkg|tgz|txz|tbz2|whl))\\z"; ""; "i") |
+      (if ($ver | length) > 0 then
+         gsub("(?<sep>\\A|[-_])[vV]?\($ver_re)(?=\\z|[-_]\($target_tok))"; .sep)
+       else . end) |
       scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!\($target_tok))[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)*(?:\\+[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*(?:-(?!\($target_tok))[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)*)?)(?=\\z|[-_])") |
       .[0] | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end))
   ] | unique;
