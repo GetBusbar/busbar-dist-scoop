@@ -17,8 +17,9 @@ cd "$dir"
 MAX_BYTES=20971520
 rm -f jq.download-ok
 trap 'rm -f jq.download jq.download-ok' 0
+trap 'exit 1' HUP INT TERM
 # A success marker carries curl status across the POSIX shell pipeline.
-(curl -fsSL --proto '=https' --max-time 120 --max-filesize "$MAX_BYTES" \
+(curl -q -fsSL --proto '=https' --max-time 120 --max-filesize "$MAX_BYTES" \
   "https://github.com/jqlang/jq/releases/download/jq-1.8.2/$asset" &&
   : > jq.download-ok) | head -c "$((MAX_BYTES + 1))" > jq.download
 if ! bytes=$(wc -c < jq.download) || ! [ "$bytes" -le "$MAX_BYTES" ] || [ ! -f jq.download-ok ]; then

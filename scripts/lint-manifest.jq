@@ -22,13 +22,14 @@ def is_semver:
 def is_https_url:
   (type == "string") and
   (contains("\\") | not) and
+  (test("[\"<>|]") | not) and
   (test("[\\x00-\\x1f\\x7f]") | not) and
   ([capture("\\Ahttps://(?<host>[A-Za-z0-9.-]+)(?::(?<port>[0-9]+))?([/?#][^[:space:]]*)?\\z")][0] as $url |
     $url != null and
     ($url.host | split(".") | all(test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\z"))) and
     ($url.port == null or ($url.port | tonumber | . >= 1 and . <= 65535)));
 def is_sha256:
-  (type == "string") and test("\\A[0-9a-f]{64}\\z");
+  (type == "string") and test("\\A[0-9a-f]{64}\\z") and (test("\\A0{64}\\z") | not);
 def bad_rel_path($seg_re):
   (type != "string")
   or (. == "")
@@ -45,7 +46,7 @@ def download_filename:
   split("/") | last | (split("?")[0] // "") | ascii_downcase;
 def download_urls: if type == "array" then .[] else . end;
 def extractable_filename:
-  test("\\.(zip|msi|whl)\\z|\\.(001|7z|bz(ip)?2?|gz|img|iso|lzma|lzh|nupkg|rar|tar|t[abgpx]z2?|t?zst|xz)(\\.[^0-9.]+)?\\z");
+  test("\\.(zip|msi)\\z|\\.(001|7z|bz(ip)?2?|gz|img|iso|lzma|lzh|nupkg|rar|tar|t[abgpx]z2?|t?zst|xz)(\\.[^0-9.]+)?\\z");
 def cache_extension: split("/") | last | [scan("\\.[^.]+\\z")][0] // "";
 def legacy_cache_key:
   # Scoop checks the legacy cache path using the full URL and .NET's \w.
@@ -136,7 +137,9 @@ def check_bin_alias($where):
     "unsafe bin alias\($where): \(. | display)"
   elif reserved_device then
     "reserved Windows device name in bin alias\($where): \(. | display)"
-
+  elif (((ascii_downcase | sub("\\.exe\\z"; "")) + ".exe") as $base |
+        (disallowed_bin_names | index($base) != null)) then
+    "disallowed system executable in bin alias\($where): \(. | display)"
   elif test("\\.(bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|msi|scr|com|pif|hta|dll|sh)\\z"; "i") then
     "unexpected executable extension in bin alias\($where): \(. | display)"
   else
@@ -465,19 +468,28 @@ def check_update_hash($where):
         if (.[$key] | is_jsonpath) then empty else "\($where).\($key) must be a valid JSONPath" end
       end)
   end;
-def sample_extract_dir:
+def update_samples:
   {
     version: "1.7.0", dotVersion: "1.7.0", underscoreVersion: "1_7_0",
     dashVersion: "1-7-0", cleanVersion: "170", majorVersion: "1",
     minorVersion: "7", patchVersion: "1", buildVersion: "1",
     preReleaseVersion: "1", matchHead: "1.7.0", matchTail: "-rc"
-  } as $sample |
+  } |
+  ., (. + {buildVersion: "", preReleaseVersion: "", matchTail: ""});
+def expand_update_template($sample):
   gsub("\\$(?<key>version|[A-Za-z]+Version|match[A-Za-z0-9_]*)(?![A-Za-z0-9_])";
     $sample[.key] // (if .key | startswith("match") then "1" else "$" + .key end));
-def check_update_fields($where; $target):
+def check_update_downloads($url; $bin; $extract_dir; $where):
+  [$url | download_urls] as $urls |
+  select(all($urls[]; is_https_url)) |
+  [update_samples as $sample | $urls | map(expand_update_template($sample)) |
+    check_download_contents(.; $bin; $extract_dir; " under \($where)")] | unique[];
+def check_update_fields($where; $target; $root; $root_update):
   ($target.url) as $manifest_url |
   (if has("url") then
     check_url(.url; " under \($where)"),
+    check_update_downloads(.url; $target.bin // $root.bin;
+      $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $where),
     (.url | if type == "array" then .[] else . end |
       select(is_https_url and (test("\\$version(?![A-Za-z0-9_])") | not)) |
       "url under \($where) must contain the $version placeholder"),
@@ -488,7 +500,8 @@ def check_update_fields($where; $target):
     else empty end)
   else empty end),
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
-  (.extract_dir | download_urls | strings | . as $template | sample_extract_dir |
+  (.extract_dir | download_urls | strings | . as $template |
+    [update_samples as $sample | $template | expand_update_template($sample)] | unique[] |
     select(. != $template and bad_rel_path("\\A[A-Za-z0-9._$-]+\\z")) |
     "unsafe path in extract_dir under \($where) after expansion: \(. | display)"),
   (if has("extract_dir") and ($target | has("extract_dir") | not) then
@@ -507,7 +520,13 @@ def check_autoupdate:
     if type != "object" then "autoupdate must be an object"
     else
       unknown_fields(["url", "hash", "extract_dir", "architecture"]; "autoupdate"),
-      check_update_fields("autoupdate"; $manifest),
+      check_update_fields("autoupdate"; $manifest; {}; {}),
+      (select(has("url")) |
+        $manifest.architecture | objects | to_entries[] | select(.key | valid_arch) |
+        .key as $arch | .value | objects |
+        check_update_downloads($update.url; .bin // $manifest.bin;
+          $update.extract_dir // (($update.architecture | objects)[$arch] | objects | .extract_dir) // .extract_dir // $manifest.extract_dir;
+          "autoupdate.architecture.\($arch)")),
       (if has("extract_dir") and any($manifest.architecture | objects | .[] | objects; has("extract_dir")) then
         "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
        else empty end),
@@ -554,7 +573,7 @@ def check_autoupdate:
                   $target.url != null or
                   ($manifest_arches[$arch] != null and $manifest.url != null) then empty
                else "missing url under \($where)" end),
-              check_update_fields($where; $target)
+              check_update_fields($where; $target; $manifest; $update)
             end)
         end
       else empty end)

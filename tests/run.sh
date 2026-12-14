@@ -101,7 +101,17 @@ accept() {
 cache_url='.url = "https://getbusbar.com/busbar.zip?x=1#/payload.zip"'
 accept max-cache-filename toplevel "$cache_url"' | .version = "1.6.0+" + ("a" * 186)'
 reject oversized-cache-filename toplevel "$cache_url"' | .version = "1.6.0+" + ("a" * 187)' "Scoop temporary cache filename exceeds 255 characters"
+# The fresh cache name uses 32 UTF-16 units before counting the percent signs.
+# The legacy key collapses the supplementary character and percent signs to one underscore.
+fresh_cache_url='.url = "https://getbusbar.com/busbar.exe?x=.\ud83d\ude00" + '
+accept max-fresh-cache-filename toplevel "$fresh_cache_url"'("%" * 223)'
+reject oversized-fresh-cache-filename toplevel "$fresh_cache_url"'("%" * 224)' "Scoop fresh temporary cache filename exceeds 255 characters"
 reject cache-extension-query toplevel '.url = "https://getbusbar.com/busbar.zip?source=cdn"' "invalid Windows Scoop cache filename extension"
+reject windows-invalid-url-path toplevel '.url = "https://getbusbar.com/dl/a|b/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
+reject zero-hash toplevel '.hash = "0" * 64' "hash (top level, no architecture block) must be a 64-char lowercase hex sha256"
+reject wheel-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar.whl"' "bin target does not match a download destination filename"
+reject system-bin-alias toplevel '.bin = [["busbar.exe", "sh"]]' "disallowed system executable in bin alias"
+reject system-bin-alias-extension toplevel '.bin = [["busbar.exe", "PowerShell.EXE"]]' "disallowed system executable in bin alias"
 accept plain-download-bin toplevel '.url = "https://getbusbar.com/build.exe#/BUSBAR.EXE" | .bin = [["busbar.exe", "busbar"]]'
 reject plain-download-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar-windows.exe" | .bin = "busbar.exe"' "bin target does not match a download destination filename"
 reject inherited-plain-download-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar.exe" | .architecture = {"64bit":{"bin":"different.exe"}}' "bin target does not match a download destination filename under architecture.64bit"
@@ -152,6 +162,10 @@ EOF_WC
 chmod +x "$work/snapshot-bin/wc" || exit 1
 PATH="$work/snapshot-bin:$PATH" MANIFEST_TO_REPLACE="$work/snapshot-manifest/busbar.json" \
   expect_pass snapshot-manifest "$work"
+if [ "$(cat "$work/snapshot-manifest/busbar.json")" != "invalid JSON" ]; then
+  echo "FAIL: snapshot mock must replace the original manifest"
+  fail=1
+fi
 
 printf '#!/bin/sh\nexit 126\n' > "$work/broken-jq/jq" || exit 1
 chmod +x "$work/broken-jq/jq" || exit 1
@@ -390,6 +404,11 @@ reject jsonpath-unclosed-quote release-full '.checkver.jp = "$[\u0027version]"' 
 accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
 reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
 accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]'
+reject root-autoupdate-bin-mismatch toplevel '.autoupdate.url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate"
+reject arch-autoupdate-bin-mismatch release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
+reject inherited-autoupdate-bin-mismatch toplevel '.architecture = {"64bit":{"bin":"busbar.exe"}} | del(.bin) | .autoupdate.url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
+accept expanded-autoupdate-bin toplevel '.bin = "busbar-1.exe" | .autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe"'
+reject arch-autoupdate-extract-with-plain-download release-full '.extract_dir = "payload" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar.exe"' "extract_dir has more entries than extractable downloads under autoupdate.architecture.64bit"
 reject arch-autoupdate-count release-full '.autoupdate.architecture["64bit"].url |= [., "https://getbusbar.com/$version/README.txt"]' "autoupdate url count does not match manifest url count under autoupdate.architecture.64bit"
 accept arch-autoupdate-singleton release-full '.autoupdate.architecture["64bit"].url |= [.]'
 accept inherited-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .architecture["64bit"].hash, .autoupdate.architecture) | .architecture["64bit"].extract_dir = "bin"'
@@ -436,6 +455,7 @@ reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha25
 reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
 reject reserved-expanded-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "COM$majorVersion"' "unsafe path in extract_dir under autoupdate after expansion"
+reject empty-build-update-extract release-full '.extract_dir = "payload" | .autoupdate.extract_dir = "payload.$buildVersion"' "unsafe path in extract_dir under autoupdate after expansion"
 reject root-update-extract-with-override release-full '.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
 accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"'
 arch_update_extract_with_root='.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-win-$version"'
@@ -481,7 +501,7 @@ expect_fail invalid-download-non-ascii 'non-ASCII download destination filename 
 reject invalid-download-rename-device toplevel '.url = ["https://getbusbar.com/a.zip#/nul.zip"] | .hash = [.hash]' "invalid Windows download destination filename"
 reject invalid-download-empty-leaf toplevel '.url = "https://getbusbar.com/a.zip#/"' "invalid Windows download destination filename"
 reject invalid-download-trailing-dot toplevel '.url = "https://getbusbar.com/a.zip."' "invalid Windows download destination filename"
-reject invalid-download-illegal-char toplevel '.url = "https://getbusbar.com/a.zip#/a|b.zip"' "invalid Windows download destination filename"
+reject invalid-download-illegal-char toplevel '.url = "https://getbusbar.com/a.zip#/a*b.zip"' "invalid Windows download destination filename"
 reject invalid-download-wildcard toplevel '.url = "https://getbusbar.com/a.zip#/busbar[win].zip"' "invalid Windows download destination filename"
 reject duplicate-legacy-cache-key toplevel '.url = ["https://getbusbar.com/a/b.zip", "https://getbusbar.com/a_b.zip"] | .hash = [.hash, .hash]' "duplicate Scoop legacy cache key"
 reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
@@ -731,6 +751,12 @@ policy_job rule-flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved vari
       variables: {BUSBAR_POOL_SUFFIX: ""}
   script: echo ok
 EOF_YAML
+policy_job flow-explicit-key "YAML mapping keys must not use tags, anchors, or explicit key syntax" <<'EOF_YAML'
+  timeout: 3h
+  tags: [nix-protected]
+  variables: { ? BUSBAR_POOL_SUFFIX : -foo }
+  script: echo ok
+EOF_YAML
 policy_job tagged-key "YAML mapping keys must not use tags, anchors" <<'EOF_YAML'
   !!str timeout: 3h
 EOF_YAML
@@ -853,6 +879,8 @@ printf '%s\n' "$MOCK_PLATFORM"
 EOF_UNAME
 cat > "$work/mock-bin/curl" <<'EOF_CURL'
 #!/bin/sh
+[ "$#" -gt 0 ] && [ "$1" = -q ] || exit 2
+shift
 limit=
 proto=
 max_time=
