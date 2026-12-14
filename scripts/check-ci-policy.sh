@@ -303,6 +303,7 @@ LC_ALL=C awk '
       variables_indent = -1
       workflow = (s ~ /^(workflow|"workflow"|\047workflow\047):[[:space:]]*$/)
       if (workflow && ++workflows != 1) report(NR, "duplicate workflow mapping")
+      workflow_indent = 0
       rules = 0
     }
     field = s
@@ -310,8 +311,13 @@ LC_ALL=C awk '
     if (field ~ /^[!&]/ ||
         field ~ /[{,][[:space:]]*[!&][^:]*:/)
       report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
-    if (workflow && s ~ /^rules:[[:space:]]*$/) {
+    if (workflow && indent && !workflow_indent) workflow_indent = indent
+    if (workflow && indent && indent == workflow_indent &&
+        match(s, /^("([^"\\]|\\.)*"|\047([^\047]|\047\047)*\047|[^:]+)[[:space:]]*:/) &&
+        unquote(trim(substr(s, 1, RLENGTH - 1))) == "rules") {
       if (++rule_lists != 1) report(NR, "duplicate workflow.rules list")
+      if (trim(substr(s, RLENGTH + 1)) != "")
+        report(NR, "workflow.rules must use a block sequence")
       rules = 1
       rules_indent = indent
       next

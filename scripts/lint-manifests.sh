@@ -1,6 +1,24 @@
 #!/bin/sh
 # Lint Scoop manifests in a bucket directory (default: bucket/).
+# Pass --require-manifests (or REQUIRE_MANIFESTS=1) to fail if no manifests exist.
 set -u
+require_manifests=${REQUIRE_MANIFESTS:-0}
+case $require_manifests in
+  0|1) ;;
+  *) echo "FAIL: REQUIRE_MANIFESTS must be 0 or 1" >&2; exit 1 ;;
+esac
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --require-manifests) require_manifests=1; shift ;;
+    --) shift; break ;;
+    -*) printf 'FAIL: unknown option: %s\n' "$1" >&2; exit 1 ;;
+    *) break ;;
+  esac
+done
+if [ "$#" -gt 1 ]; then
+  echo "FAIL: expected at most one bucket directory argument" >&2
+  exit 1
+fi
 dir=${1:-bucket}
 jq_failed() { echo "FAIL: jq could not execute manifest lint setup" >&2; exit 1; }
 jq_version=$(jq --version) || jq_failed
@@ -129,4 +147,8 @@ manifests=$(find -P "${scan:-/}" \( -name '*.[Jj][Ss][Oo][Nn]' -o -type l \) -ex
 exec 3>&-
 
 [ -z "$manifests" ] || exit 0
+if [ "$require_manifests" = 1 ]; then
+  printf '%s: no manifests found in %s/\n' "$display_dir" "$display_dir" >&2
+  exit 1
+fi
 printf 'lint-manifests: no manifests in %s/ yet (the release commits bucket/busbar.json)\n' "$display_dir"
