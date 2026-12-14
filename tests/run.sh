@@ -74,7 +74,7 @@ expect_fail arch-no-url "missing url under architecture.64bit"
 expect_fail no-hash "missing hash"
 expect_fail http-homepage "homepage must be an https:// URL"
 expect_fail http-url "url (top level, no architecture block) must be an https:// URL"
-expect_fail http-autoupdate "autoupdate.hash.url must be an https:// URL"
+expect_fail http-autoupdate 'autoupdate.hash.mode must be "download"'
 expect_fail bad-hash-short "hash (top level, no architecture block) must be a 64-char lowercase hex sha256"
 expect_fail bad-hash-upper "hash (top level, no architecture block) must be a 64-char lowercase hex sha256"
 
@@ -478,6 +478,15 @@ done
 reject xpath-control release-full '.checkver.xpath = "//tag[\u00011]"' "checkver.xpath must be a valid version extractor"
 accept jsonpath-recursive-filter release-full '.checkver.jp = "$..assets[?(@.size >= 1 && @.name == \u0027a]b\u0027)][\u0027version\u0027]"'
 accept jsonpath-regex-filter release-full '.checkver.jp = "$.assets[?(@.name =~ /\\.zip$/i)].version"'
+for regex in '/(?:a)/x' '/(?<v>a)\k<v>/x' '/\\1/x' '/[\1]/x' '/^a.b$/imsx'; do
+  accept jsonpath-regex-flags release-full \
+    ".checkver.jp = $(jq -n --arg regex "$regex" '"$.items[?(@.name =~ \($regex))].version"')"
+done
+for regex in '/foo/g' '/(a)\1/x' '/(?<v>a)\k<1>/x' '/(a)\g{1}/x' '/(a)\g<1>/x' '/#(/x' '/[unclosed/imsx'; do
+  reject jsonpath-invalid-regex-flags release-full \
+    ".checkver.jp = $(jq -n --arg regex "$regex" '"$.items[?(@.name =~ \($regex))].version"')" \
+    "checkver.jp must be a valid version extractor"
+done
 for value in 9223372036854775807 -9223372036854775808; do
   accept jsonpath-int64-boundary release-full ".checkver.jsonpath = \"$.items[?(@.id == $value)].version\""
 done
@@ -491,10 +500,12 @@ reject jsonpath-second-invalid-regex release-full '.checkver.jsonpath = "$.relea
 accept jsonpath-array release-full '.checkver.jp = "$[\u0027versions\u0027][*][0]"'
 accept jsonpath-brackets-in-literals release-full '.checkver.jp = "$.items[?(@.name =~ /x[2147483648]/)][\u0027x[::0]\u0027]"'
 for path in tag_name release.tag_name 'items[0].version' '[0].version' \
-    '$[-2147483648,2147483647]' '$[-2147483648:2147483647:-1]'; do
+    '$[2147483647]' '$[0,2147483647]' '$[-2147483648:2147483647:-1]' \
+    '$.versions[-1:]' '$.versions[:-1]' '$.versions[0:10:2]'; do
   accept jsonpath-selector release-full ".checkver.jp = \"$path\""
 done
 for path in '$[2147483648]' '$[-2147483649]' '$[0,2147483648]' \
+    '$.versions[-1]' '$.versions[0,-1]' '$.items[?(@.versions[-1] == 1)]' \
     '$[-2147483649:5]' '$[0:2147483648]' '$[::2147483648]' '$[::0]' '$[0:5:0]' \
     '$.items[?(@.versions[2147483648] == 1)]' 'release.'; do
   reject jsonpath-invalid-selector release-full ".checkver.jp = \"$path\"" "checkver.jp must be a valid version extractor"
@@ -608,12 +619,27 @@ reject unresolved-update-url-array-placeholder release-full '
   .autoupdate.architecture["64bit"].url = [.autoupdate.architecture["64bit"].url, "https://getbusbar.com/download/busbar/v$version/$verison/extra.zip"]
 ' 'url under autoupdate.architecture.64bit contains an unresolved placeholder after expansion'
 reject invalid-update-hash release-full '.autoupdate.hash = []' "autoupdate.hash must be an object"
-reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "autoupdate.hash.mode must be a supported Scoop hash mode"
-reject unknown-update-hash-mode release-full '.autoupdate.hash.mode = "extrat"' "autoupdate.hash.mode must be a supported Scoop hash mode"
-accept update-hash-mode release-full '.autoupdate.hash.mode = "download"'
+hash_mode_error='autoupdate.hash.mode must be "download": only mode "download" guarantees SHA-256'
+reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "$hash_mode_error"
+reject update-hash-empty-object release-full '.autoupdate.hash = {}' "$hash_mode_error"
+reject update-hash-url-only release-full '.autoupdate.hash = {url: "$baseurl/SHA256SUMS"}' "$hash_mode_error"
+for mode in extract json xpath rdf metalink fosshub sourceforge github extrat Download; do
+  reject "update-hash-mode-$mode" release-full \
+    ".autoupdate.hash = {mode: \"$mode\", url: \"https://getbusbar.com/checksums\"}" "$hash_mode_error"
+done
+reject update-hash-json-selector release-full \
+  '.autoupdate.hash = {mode: "json", url: "$baseurl/checksums.json", jsonpath: "$.sha256"}' "$hash_mode_error"
+reject update-hash-xpath-selector release-full \
+  '.autoupdate.hash = {mode: "xpath", url: "$baseurl/checksums.xml", xpath: "//sha256"}' "$hash_mode_error"
+reject update-hash-extract-selector release-full \
+  '.autoupdate.hash = {mode: "extract", url: "$baseurl/SHA256SUMS", regex: "^$sha256$"}' "$hash_mode_error"
+reject update-hash-architecture-mode release-full '.autoupdate.architecture["64bit"].hash = {mode: "json"}' \
+  'autoupdate.architecture.64bit.hash.mode must be "download"'
+for selector in jsonpath jp xpath regex find; do
+  reject "update-hash-download-$selector" release-full ".autoupdate.hash.$selector = \"selector\"" \
+    "unknown field under autoupdate.hash: \"$selector\""
+done
 accept update-hash-download-without-url release-full '.autoupdate.hash = {mode: "download"}'
-reject update-hash-sourceforge-mode release-full '.autoupdate.hash.mode = "sourceforge"' \
-  "autoupdate.hash.mode sourceforge returns SHA-1"
 sourceforge_update='.autoupdate.architecture["64bit"].url = "https://downloads.sourceforge.net/project/busbar/$version/busbar.zip"'
 reject update-hash-sourceforge-auto release-full "$sourceforge_update | del(.autoupdate.hash)" \
   "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
@@ -624,12 +650,16 @@ accept update-hash-sourceforge-nonproject-url release-full '
   .autoupdate.architecture["64bit"].url = "https://sourceforge.net/busbar/$version/busbar.zip" |
   del(.autoupdate.hash)
 '
-reject update-hash-metalink-mode release-full '.autoupdate.hash.mode = "metalink"' \
-  "autoupdate.hash.mode metalink can return SHA-1 or MD5, but SHA-256 is required"
-for mode in fosshub github; do
-  accept "update-hash-mode-$mode" release-full ".autoupdate.hash = {mode: \"$mode\"}"
+for host in GitHub FossHub; do
+  case "$host" in
+    GitHub) url='https://github.com/busbar/busbar/releases/download/$version/busbar.zip' ;;
+    FossHub) url='https://www.fosshub.com/Busbar.html?dwl=busbar-$version.zip#/busbar.zip' ;;
+  esac
+  host_update=".autoupdate.architecture[\"64bit\"].url = \"$url\""
+  reject "update-hash-$host-auto" release-full "$host_update" \
+    "autoupdate.hash automatically selects $host hashing"
+  accept "update-hash-$host-download-override" release-full "$host_update"' | .autoupdate.hash.url = "$url.sha256"'
 done
-accept update-hash-baseurl release-full '.autoupdate.hash.url = "$baseurl/SHA256SUMS"'
 accept update-urls-literal-dollar release-full '
   .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$/busbar-x86_64-pc-windows-msvc.zip" |
   .autoupdate.hash.url = "$baseurl/SHA256SUMS$"
@@ -671,96 +701,12 @@ reject github-object-replace-match-two release-full "$github_update"' | .checkve
 reject github-update-match-two release-full "$github_update"' |
   .autoupdate.architecture["64bit"].url |= sub("\\$match1"; "$match2")
 ' 'unresolved autoupdate placeholder $match2'
-accept update-hash-rdf release-full '.autoupdate.hash = {mode: "rdf", url: "$baseurl/checksums.rdf"}'
-for mode in extract json xpath rdf; do
-  reject "update-hash-$mode-without-url" release-full ".autoupdate.hash = {mode: \"$mode\"}" \
-    "autoupdate.hash.url must be an https:// URL"
-done
-reject update-hash-jsonpath-without-url release-full 'del(.autoupdate.hash.url) | .autoupdate.hash.jsonpath = "$.sha256"' "autoupdate.hash.url must be an https:// URL"
-reject update-hash-jp-without-url release-full '.autoupdate.hash = {mode: "download", jp: "$.sha256"}' "autoupdate.hash.url must be an https:// URL"
-reject update-hash-xpath-without-url release-full '.autoupdate.hash = {xpath: "//sha256"}' "autoupdate.hash.url must be an https:// URL"
-reject update-hash-regex-without-url release-full '.autoupdate.hash = {regex: "^$sha256$"}' "autoupdate.hash.url must be an https:// URL"
-reject update-hash-find-without-url release-full '.autoupdate.hash = {find: "^$sha256$"}' "autoupdate.hash.url must be an https:// URL"
-reject update-hash-jsonpath-null-url release-full '.autoupdate.hash = {jsonpath: "$.sha256", url: null}' "autoupdate.hash.url must be an https:// URL"
-reject update-hash-rdf-empty-url release-full '.autoupdate.hash = {mode: "rdf", url: ""}' "autoupdate.hash.url must be an https:// URL"
-reject update-hash-mode-missing-xpath release-full '.autoupdate.hash.mode = "xpath"' "autoupdate.hash.mode xpath requires an xpath selector"
-reject update-hash-mode-empty-xpath release-full '.autoupdate.hash |= . + {mode: "xpath", xpath: ""}' "autoupdate.hash.xpath must be a valid XPath node selection"
-reject update-hash-mode-missing-jsonpath release-full '.autoupdate.architecture["64bit"].hash = {mode: "json"}' "autoupdate.architecture.64bit.hash.mode json requires a jsonpath or jp selector"
-checksum_json_url='.autoupdate.hash.url = "$baseurl/checksums.json"'
-accept update-hash-mode-with-jp release-full "$checksum_json_url"' | .autoupdate.hash |= . + {mode: "json", jp: "$.sha256"}'
-accept update-hash-mode-overridden-by-xpath release-full '.autoupdate.hash = {url: "$baseurl/checksums.xml", mode: "json", xpath: "//sha256"}'
-accept update-hash-mode-overridden-by-jsonpath release-full "$checksum_json_url"' | .autoupdate.hash |= . + {mode: "xpath", jsonpath: "$.sha256"}'
-for selector in jsonpath jp; do
-  basename_selector=".autoupdate.hash.$selector"' = "$.assets[?(@.name == \u0027$basename\u0027)].sha256"'
-  accept "update-hash-$selector" release-full "$checksum_json_url | $basename_selector"
-  accept "update-hash-regex-$selector" release-full '
-    .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar(%24name.zip" |
-    .autoupdate.hash.url = "$baseurl/checksums.json" |
-  '".autoupdate.hash.$selector"' = "$.assets[?(@.name =~ /^$basename$/)].sha256"'
-  reject "update-hash-expanded-invalid-$selector" release-full '
-    .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/O%27Brien.zip" |
-  '"$basename_selector" "autoupdate.hash.$selector must be a valid JSONPath after expansion"
-  reject "update-hash-unresolved-$selector" release-full \
-    ".autoupdate.hash.$selector"' = "$.assets[?(@.name == \u0027$unknown\u0027)].sha256"' \
-    "autoupdate.hash.$selector must be a valid JSONPath after expansion with no unresolved placeholders"
-  reject "update-hash-no-download-$selector" release-full \
-    'del(.autoupdate.architecture["64bit"].url) | '"$basename_selector" \
-    "autoupdate.hash.$selector must be a valid JSONPath after expansion with no unresolved placeholders"
-  accept "update-hash-templated-index-$selector" release-full \
-    "$checksum_json_url | .autoupdate.hash.$selector"' = "$.assets[$majorVersion].sha256"'
-done
-reject invalid-update-hash-jsonpath release-full '.autoupdate.hash.jsonpath = "$.assets["' "autoupdate.hash.jsonpath must be a valid JSONPath"
-reject invalid-update-hash-jp release-full '.autoupdate.architecture["64bit"].hash.jp = "$."' "autoupdate.architecture.64bit.hash.jp must be a valid JSONPath"
-accept update-hash-xpath release-full '.autoupdate.hash |= . + {
-  url: "$baseurl/checksums.xml", xpath: "//asset[@name=\"$basename\"]/sha256"
-}'
-reject update-hash-expanded-invalid-xpath release-full '
-  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/O%27Brien.zip" |
-  .autoupdate.hash.xpath = "//asset[@name=\u0027$basename\u0027]/sha256"
-' "autoupdate.hash.xpath must be a valid XPath node selection after expansion"
-reject update-hash-unresolved-xpath release-full '
-  .autoupdate.hash.xpath = "//asset[@name=\"$unknown\"]/sha256"
-' "autoupdate.hash.xpath must be a valid XPath node selection after expansion with no unresolved placeholders"
 reject xpath-variable release-full 'del(.checkver.jsonpath) | .checkver.xpath = "//release[@name = $release]/version"' "checkver.xpath must be a valid version extractor"
 reject update-architecture-hash-with-root-hash release-full '
   . + .architecture["64bit"] | .architecture["64bit"] = {} |
   .autoupdate.url = .autoupdate.architecture["64bit"].url |
   .autoupdate.architecture["64bit"] = {hash: {mode: "download"}}
 ' "hash under autoupdate.architecture.64bit is ignored when the manifest has a root hash"
-reject update-hash-conflicting-selectors release-full '.autoupdate.hash.jp = "$.sha256" | .autoupdate.hash.xpath = "//sha256"' "autoupdate.hash cannot combine JSONPath and XPath"
-reject invalid-update-hash-xpath release-full '.autoupdate.hash.xpath = "string(//sha256)"' "autoupdate.hash.xpath must be a valid XPath node selection"
-extract_error="autoupdate.hash: Scoop text extract mode can emit MD5 or SHA-1"
-reject update-hash-implicit-extract release-full '.autoupdate.hash = {url: "$baseurl/SHA256SUMS"}' "$extract_error"
-reject update-hash-explicit-extract release-full '
-  .autoupdate.hash = {mode: "extract", url: "$baseurl/SHA256SUMS", regex: "^$sha256\\s+\\*?$basename$"}
-' "$extract_error"
-reject update-hash-extract-explicit-sha256 release-full '
-  .autoupdate.hash = {mode: "extract", url: "$baseurl/SHA256SUMS", regex: "^(?<prefix>SHA256:)\\s*([A-Fa-f0-9]{64})$"}
-' "$extract_error"
-reject update-hash-jsonpath-regex release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.regex = "^([a-f0-9]{64})$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
-reject update-hash-jsonpath-find release-full '.autoupdate.hash.jsonpath = "$.sha256" | .autoupdate.hash.find = "^$sha256$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
-reject update-hash-xpath-regex release-full '.autoupdate.hash.xpath = "//sha256" | .autoupdate.hash.regex = "^$sha256$"' "autoupdate.hash cannot combine regex or find with JSONPath or XPath"
-reject update-hash-regex-without-capture release-full '.autoupdate.hash.regex = "^[a-f0-9]{64}$"' "autoupdate.hash.regex must be a valid Scoop regex template"
-reject update-hash-regex-named-capture release-full '.autoupdate.hash.regex = "(?<version>[a-f0-9]{64})"' "autoupdate.hash.regex must be a valid Scoop regex template"
-reject update-hash-find-without-capture release-full '.autoupdate.hash.find = "^$basename$"' "autoupdate.hash.find must be a valid Scoop regex template"
-reject update-hash-extract-find release-full '
-  .checkver.regex = "v?([0-9.]+)" |
-  .autoupdate.architecture["64bit"].hash = {url: "$baseurl/SHA256SUMS", find: "$sha256:$url/$version/$matchHead/$matchTail/$match1$"}
-' "autoupdate.architecture.64bit.hash: Scoop text extract mode can emit MD5 or SHA-1"
-for selector in regex find; do
-  reject "update-hash-$selector-bare-capture" release-full \
-    ".autoupdate.hash.$selector"' = "$sha256/$1"' \
-    "autoupdate.hash.$selector must be a valid Scoop regex template"
-done
-reject update-hash-regex-checksum release-full '.autoupdate.hash.regex = "^$checksum\\s+$basename$"' 'autoupdate.hash.regex must be a valid Scoop regex template with a SHA-256 first capture'
-reject update-hash-find-base64 release-full '.autoupdate.hash.find = "^$base64$"' 'autoupdate.hash.find must be a valid Scoop regex template with a SHA-256 first capture'
-reject update-hash-regex-wrong-first-capture release-full '.autoupdate.hash.regex = "^([a-f0-9]{40}):$sha256$"' 'autoupdate.hash.regex must be a valid Scoop regex template with a SHA-256 first capture'
-reject update-hash-regex-unbounded-capture release-full '.autoupdate.hash.regex = "^([a-f0-9]+)$"' 'autoupdate.hash.regex must be a valid Scoop regex template with a SHA-256 first capture'
-reject update-hash-regex-sha512 release-full '.autoupdate.hash.regex = "^$sha512$"' "autoupdate.hash.regex must be a valid Scoop regex template"
-reject update-hash-find-sha1 release-full '.autoupdate.hash.find = "^($sha1)$"' "autoupdate.hash.find must be a valid Scoop regex template"
-reject update-hash-find-md5 release-full '.autoupdate.architecture["64bit"].hash.find = "^$sha256|$md5$"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
-reject invalid-update-hash-regex release-full '.autoupdate.hash.regex = "($sha256"' "autoupdate.hash.regex must be a valid Scoop regex template"
-reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].hash.find = "$basename\\K$sha256"' "autoupdate.architecture.64bit.hash.find must be a valid Scoop regex template"
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$matchHead"'
 reject root-update-extract-custom-capture release-full '
   .checkver = "v([0-9.]+)-(?<build>[A-Z])" |
@@ -885,6 +831,21 @@ policy_job() {
 }
 
 cat "$ci/allowed-tags.yml" > "$work/quoted-flow-value.yml" || exit 1
+cat "$ci/allowed-tags.yml" > "$work/policy-key-job-names.yml" || exit 1
+for job in timeout retry tags; do
+  cat >> "$work/policy-key-job-names.yml" <<EOF_YAML || exit 1
+
+$job:
+  script: [true]
+  timeout: 3h
+  tags: [busbar]
+  retry: 0
+EOF_YAML
+done
+if ! out=$(sh "$policy" "$work/policy-key-job-names.yml" 2>&1); then
+  echo "FAIL: CI policy must accept jobs named timeout, retry, and tags: $out"
+  fail=1
+fi
 cat >> "$work/quoted-flow-value.yml" <<'EOF_YAML' || exit 1
 
 audit-example:
@@ -1412,11 +1373,16 @@ REAL_WC=$(command -v wc) || exit 1
 MOCK_PLATFORM='Linux x86_64'
 EXPECTED_ASSET=jq-linux-amd64
 export REAL_WC MOCK_PLATFORM EXPECTED_ASSET
+no_jq_staging() {
+  for staging in "$1"/.fetch-jq.*; do
+    [ ! -d "$staging" ] || return 1
+  done
+}
 for download_case in oversized interrupted wc-failure; do
   if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE="$download_case" \
       sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) ||
     [ -e "$work/download/checksum-called" ] || [ -e "$work/download/jq.download" ] ||
-    [ -e "$work/download/jq" ] ||
+    [ -e "$work/download/jq" ] || ! no_jq_staging "$work/download" ||
     ! printf '%s\n' "$out" | grep -Fxq "jq download failed or exceeded 20971520 bytes"; then
     echo "FAIL: jq bootstrap must discard $download_case transfers: $out"
     fail=1
@@ -1447,7 +1413,7 @@ for platform in 'Darwin arm64' 'Darwin x86_64' 'Linux aarch64' 'Linux x86_64'; d
       MOCK_PLATFORM="$platform" EXPECTED_ASSET="$expected_asset" \
       sh "$root/scripts/fetch-jq.sh" "$work/download" 2>&1) &&
     [ -f "$work/download/checksum-called" ] && [ -x "$work/download/jq" ] &&
-    [ "$(cat "$work/download/jq")" = complete ]; then
+    [ "$(cat "$work/download/jq")" = complete ] && no_jq_staging "$work/download"; then
     echo "ok: jq bootstrap selects and checks $expected_asset for $platform"
   else
     echo "FAIL: jq bootstrap must select and check $expected_asset for $platform: $out"

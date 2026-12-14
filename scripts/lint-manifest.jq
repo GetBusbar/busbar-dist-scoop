@@ -341,9 +341,10 @@ def has_oniguruma_syntax:
     (startswith("[") and any(scan("\($escape)|\($posix_class)");
       (test($word_escape) and (test("\\A\($class_escape)\\z") | not)) or
       test("\\A\($posix_class)\\z"))));
-def is_regex:
+def is_regex($flags):
   is_nonempty_str and (has_oniguruma_syntax | not) and
-  (. as $pattern | try ("" | test($pattern) | true) catch false);
+  (. as $pattern | try ("" | test($pattern; $flags) | true) catch false);
+def is_regex: is_regex("");
 def regex_captures:
   # The empty alternative lets jq report the compiled capture slots without sample input.
   ("|" + .) as $pattern | "" | match($pattern).captures;
@@ -458,12 +459,27 @@ def jsonpath_int64:
   (if startswith("-") then "9223372036854775808" else "9223372036854775807" end) as $limit |
   sub("^-?0*"; "") |
   length < 19 or (length == 19 and . <= $limit);
+def has_numbered_backreference:
+  # Consume escaped characters and bracket expressions as whole tokens.
+  "\\\\(?:[1-9][0-9]*|[kg](?:<[0-9]+>|\\{[0-9]+\\}|'[0-9]+'))" as $numbered |
+  any(scan("\\[\\^?\\]?(?:\\\\.|[^\\\\\\]])*\\]|\($numbered)|\\\\.");
+    test("\\A\($numbered)\\z"));
+def is_jsonpath_regex($flags):
+  # Newtonsoft x is ExplicitCapture. Oniguruma m enables dot-all and s
+  # disables line anchors, so translate Newtonsoft s and the absence of m.
+  ((if $flags | contains("i") then "i" else "" end) +
+   (if $flags | contains("s") then "m" else "" end) +
+   (if $flags | contains("m") then "" else "s" end)) as $jq_flags |
+  (($flags | contains("x") | not) or (has_numbered_backreference | not)) and
+  is_regex($jq_flags);
 def is_jsonpath:
   # Scoop uses Newtonsoft.Json, whose quoted keys and strings use single quotes.
   "'(?:[^'\\\\]|\\\\[btnfr\\\\\"'/])*'" as $quoted |
   "[\\p{L}\\p{M}\\p{N}_$-]+" as $property |
   "-?[0-9]+" as $index |
-  "(?:\($index)(?: *, *\($index))*|\($index)? *: *\($index)?(?: *: *\($index)?)?)" as $numeric |
+  "[0-9]+" as $nonnegative |
+  "(?:\($index))?" as $slice_operand |
+  "(?:\($nonnegative)(?: *, *\($nonnegative))*|\($slice_operand) *: *\($slice_operand)(?: *: *\($slice_operand))?)" as $numeric |
   "\\[ *(?:\\*|\($quoted)(?: *, *\($quoted))*|\($numeric)) *\\]" as $subscript |
   "(?:\\.\\.?(?:\($property)|\\*)|(?:\\.\\.)?\($subscript))" as $step |
   "[@$]\($step)*" as $reference |
@@ -480,9 +496,9 @@ def is_jsonpath:
   (try (
     test("\\A(?:\\$|\($property)|\\*|(?=\\[))(?:\($step)|\($filter))*\\z") and
     # Scan whole literals so their contents are never mistaken for selectors.
-    all(scan("\($quoted)|/(\($pattern))/[imsx]*|\\[ *(\($numeric)) *\\]");
-      if .[0] != null then .[0] | is_regex
-      elif .[1] != null then .[1] |
+    all(scan("\($quoted)|/(\($pattern))/([imsx]*)|\\[ *(\($numeric)) *\\]");
+      if .[0] != null then .[1] as $flags | .[0] | is_jsonpath_regex($flags)
+      elif .[2] != null then .[2] |
         all(scan($index) | tonumber; . >= -2147483648 and . <= 2147483647) and
         ((split(":") | length == 3) and test(": *-?0+ *\\z") | not)
       else true end) and
@@ -579,66 +595,17 @@ def check_checkver:
     else "checkver must be a string or object" end
   else empty end;
 
-def has_sha256_capture:
-  "\\[(?:[0-9]-[0-9]|[a-f]-[a-f]|[A-F]-[A-F]|[0-9a-fA-F])+\\]\\{64\\}" as $hex |
-  # .NET numbers unnamed groups before named groups. Skip escaped tokens,
-  # character classes, and comments when locating the first unnamed group.
-  "\\\\.|\\[\\^?\\]?(?:\\\\.|[^\\\\\\]])*\\]|\\(\\?#[^)]*\\)" as $escaped |
-  "\\(\\?[imnsx-]*[nx][imnsx-]*[:)]" as $capture_options |
-  [scan("\\(\($hex)\\)|\($escaped)|\($capture_options)|\\((?!\\?)")] as $tokens |
-  ($tokens | any(test("\\A\($capture_options)\\z")) | not) and
-  ([$tokens[] | select(startswith("(") and (startswith("(?") | not))][0] //
-    "" | test("\\A\\(\($hex)\\)\\z"));
-def is_hash_regex_template:
-  is_nonempty_str and
-  (test("\\$(?:sha512|sha1|md5|checksum|base64|[1-9])") | not) and
-  (gsub("\\$sha256"; "([a-fA-F0-9]{64})") |
-   gsub("\\$(?:baseurl|basename(?:NoExt)?|url(?:NoExt)?|version|(?:dot|underscore|dash|clean|major|minor|patch|build|preRelease)Version|match[A-Za-z0-9_]*)(?![A-Za-z0-9_])"; "x") |
-   is_regex and has_sha256_capture);
-def effective_hash_mode:
-  # Scoop applies XPath and JSONPath before dispatching the configured mode.
-  # Treat a text selector without a configured mode as an extraction request.
-  if (.xpath | is_nonempty_str) then "xpath"
-  elif (.jsonpath | is_nonempty_str) or (.jp | is_nonempty_str) then "json"
-  elif (.mode | is_nonempty_str) then .mode
-  elif (.url | is_nonempty_str) or (.regex | is_nonempty_str) or (.find | is_nonempty_str) then "extract"
-  else "download" end;
 def check_update_hash($where):
   if type != "object" then "\($where) must be an object"
   else
-    unknown_fields(["url", "mode", "regex", "find", "jsonpath", "jp", "xpath"]; $where),
-    (if conflicting_selectors then "\($where) cannot combine JSONPath and XPath" else empty end),
-    (if (has("regex") or has("find")) and (has("jsonpath") or has("jp") or has("xpath")) then
-      "\($where) cannot combine regex or find with JSONPath or XPath" else empty end),
-    (effective_hash_mode as $mode |
-     (if (has("url") or ($mode | IN("extract", "json", "xpath", "rdf"))) and (.url | is_nonempty_str | not) then
-       "\($where).url must be an https:// URL after expansion"
-     else empty end),
-     (if ($mode | ascii_downcase) == "extract" then
-       "\($where): Scoop text extract mode can emit MD5 or SHA-1; use mode \"download\" to compute SHA-256"
-     else empty end),
-     (if $mode == "xpath" and (has("xpath") | not) then "\($where).mode xpath requires an xpath selector"
-     elif $mode == "json" and ((has("jsonpath") or has("jp")) | not) then
-       "\($where).mode json requires a jsonpath or jp selector"
-     else empty end)),
-    ((keys_unsorted[] | select(. == "mode" or . == "regex" or . == "find" or . == "jsonpath" or . == "jp" or . == "xpath")) as $key |
-      if $key == "regex" or $key == "find" then
-        if (.[$key] | is_hash_regex_template) then empty
-        else "\($where).\($key) must be a valid Scoop regex template with a SHA-256 first capture ($sha256 or an explicit 64-hex capture)" end
-      elif $key == "mode" then
-        if (.mode | type == "string" and ascii_downcase == "sourceforge") then
-          "\($where).mode sourceforge returns SHA-1, but SHA-256 is required"
-        elif (.mode | type == "string" and ascii_downcase == "metalink") then
-          "\($where).mode metalink can return SHA-1 or MD5, but SHA-256 is required"
-        elif (.mode | IN("extract", "json", "xpath", "rdf", "fosshub", "github", "download")) then empty
-        else "\($where).mode must be a supported Scoop hash mode" end
-      elif $key == "xpath" then
-        if (.xpath | is_nonempty_str and (has_unresolved_placeholder or is_xpath)) then empty
-        else "\($where).xpath must be a valid XPath node selection" end
-      else
-        if (.[$key] | is_nonempty_str and (has_unresolved_placeholder or is_jsonpath)) then empty
-        else "\($where).\($key) must be a valid JSONPath" end
-      end)
+    # A checksum URL suppresses automatic host-based mode selection in Scoop.
+    unknown_fields(["mode", "url"]; $where),
+    (if .mode != "download" then
+      "\($where).mode must be \"download\": only mode \"download\" guarantees SHA-256"
+    else empty end),
+    (if has("url") and (.url | is_nonempty_str | not) then
+      "\($where).url must be an https:// URL after expansion"
+    else empty end)
   end;
 def update_samples($current):
   (["1.7.0", "1.2.3-rc.1", "2.0.0", "1.7.0+build.1",
@@ -678,12 +645,6 @@ def update_capture_samples:
 def expand_update_template($sample):
   reduce ($sample | keys_unsorted | sort_by(-length)[]) as $key
     (.; split("$" + $key) | join($sample[$key]));
-def escape_scoop_regex:
-  # Match the characters escaped by .NET Regex.Escape.
-  gsub("(?<meta>[\\\\.$^{\\[(|)*+? #\t\r\n\f])";
-    "\\" + (if .meta == "\t" then "t" elif .meta == "\r" then "r"
-            elif .meta == "\n" then "n" elif .meta == "\f" then "f"
-            else .meta end));
 def decode_hash_basename:
   # Scoop applies HttpUtility.UrlDecode to the remote filename.
   gsub("\\+"; " ") |
@@ -719,7 +680,7 @@ def hash_url_substitutions:
   };
 def check_effective_update_hash($urls; $hash; $captures; $current; $where):
   ([$urls | download_urls | strings] as $download_templates |
-   ($hash | any(.url, .xpath, .jsonpath, .jp; is_nonempty_str)) as $needs_substitutions |
+   ($hash.url | is_nonempty_str) as $needs_substitutions |
    if $download_templates != [] or $needs_substitutions then
      [($captures + update_samples($current)) as $sample |
        (if $download_templates == [] then null
@@ -734,22 +695,15 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
            ($checksum | (is_https_url | not) or has_unresolved_placeholder) then
          "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
        else empty end),
-       ($hash.xpath | select(is_nonempty_str) | expand_update_template($substitutions) |
-         select(has_unresolved_placeholder or (is_xpath | not)) |
-         "\($where).xpath must be a valid XPath node selection after expansion with no unresolved placeholders"),
-       (("jsonpath", "jp") as $selector |
-         $hash[$selector] | select(is_nonempty_str) |
-         contains("=~") as $regex_selector |
-         if $regex_selector then expand_update_template($substitutions | map_values(escape_scoop_regex))
-         else expand_update_template($substitutions) end |
-         select((if $regex_selector then any(scan("\\\\.|(\\$[A-Za-z0-9_]+)"); .[0] != null)
-                 else has_unresolved_placeholder end) or (is_jsonpath | not)) |
-         "\($where).\($selector) must be a valid JSONPath after expansion with no unresolved placeholders"),
        # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
-       (if $download != null and $checksum == "" and
-           ($download | test("(?:downloads\\.)?sourceforge.net/projects?/[^/]+/(?:files/)?"; "i")) and
-           ($download | test("https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^/]+"; "i") | not) then
-         "\($where) automatically selects SourceForge SHA-1 hashing, but SHA-256 is required"
+       (if $download != null and $checksum == "" then
+         if ($download | test("https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^/]+"; "i")) then
+           "\($where) automatically selects GitHub hashing; set mode \"download\" and a hash URL to guarantee SHA-256"
+         elif ($download | test("(?:downloads\\.)?sourceforge.net/projects?/[^/]+/(?:files/)?"; "i")) then
+           "\($where) automatically selects SourceForge SHA-1 hashing, but SHA-256 is required"
+         elif ($download | test("fosshub.com/.*(?:/|\\?dwl=)"; "i")) then
+           "\($where) automatically selects FossHub hashing; set mode \"download\" and a hash URL to guarantee SHA-256"
+         else empty end
        else empty end)]
    else [] end) | unique[];
 def check_update_capture_references($captures; $where):

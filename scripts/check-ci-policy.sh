@@ -533,7 +533,7 @@ LC_ALL=C awk '
       }
       next
     }
-    if (key == "retry" && !in_variables) {
+    if (indent && key == "retry" && !in_variables) {
       retry_line = NR
       retry_indent = indent
       if (value ~ /^\{/) {
@@ -547,14 +547,14 @@ LC_ALL=C awk '
         finish_retry()
       }
     }
-    if (key == "timeout" && !in_variables) {
+    if (indent && key == "timeout" && !in_variables) {
       duration = unquote(value)
       if (duration !~ /^([3-9]|[1-9][0-9]+)[[:space:]]*(h|hours?)$/)
         report(NR, "timeout must be written in hours and be at least 3h")
       else if (job_property)
         job_timeout = 1
     }
-    is_tags = key == "tags" && !in_variables
+    is_tags = indent && key == "tags" && !in_variables
     if (is_tags && job_property) job_tags = 1
     if (is_tags || name != "") {
       if (name != "") track_anchor(name)
