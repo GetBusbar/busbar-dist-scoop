@@ -316,9 +316,10 @@ def url_embedded_versions($ver):
       .ver | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end)),
     # Filename segment: extract embedded X.Y.Z plus any non-platform/arch prerelease segments
     # and optional +build metadata without misreading target suffixes (e.g. -windows, -x86_64).
+    "(?i:(?:windows|win(?:32|64)?|x86(?:[_-]?64)?|x64|amd64|i[3-6]86|aarch64|arm(?:64|32|v[0-9]+[a-z0-9]*)?|pc|msvc|gnu|mingw|cygwin|static|portable|setup|installer|bin|cli)(?:\\z|[-_]))" as $target_tok |
     (($segs[-1] // "") |
       sub("(?:\\.tar\\.(?:gz|xz|bz2|zst)|\\.(?:zip|exe|msi|7z|rar|nupkg|tgz|txz|tbz2|whl))\\z"; ""; "i") |
-      scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!(?i:(?:windows|win(?:32|64)?|x86(?:[_-]?64)?|x64|amd64|i[3-6]86|aarch64|arm(?:64|32|v[0-9]+[a-z0-9]*)?|pc|msvc|gnu|mingw|cygwin|static|portable|setup|installer|bin|cli)(?:\\z|[-_])))[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)*(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)(?=\\z|[-_])") |
+      scan("(?:\\A|[-_])[vV]?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!\($target_tok))[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)*(?:\\+[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*(?:-(?!\($target_tok))[0-9A-Za-z]+(?:\\.[0-9A-Za-z]+)*)*)?)(?=\\z|[-_])") |
       .[0] | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end))
   ] | unique;
 def check_url_version($url; $ver; $where):
