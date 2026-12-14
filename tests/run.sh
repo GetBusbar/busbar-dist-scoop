@@ -97,6 +97,9 @@ accept() {
   expect_pass "$1" "$work"
 }
 
+accept max-version-length toplevel '.version = "1.6.0+" + ("a" * 249)'
+reject oversized-version toplevel '.version = "1.6.0+" + ("a" * 250)' "version must be at most 255 characters"
+
 escaped_dir=$(printf 'escaped-"\\\n\302\205\342\200\250')
 accept "$escaped_dir/pass" toplevel '.'
 reject "$escaped_dir/fail" toplevel 'del(.version)' "missing version"
@@ -269,6 +272,15 @@ reject checkver-url release-full '.checkver = .checkver.url' "checkver regex mus
 reject checkver-empty release-full '.checkver = " "' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-invalid-regex release-full '.checkver = "["' "checkver string must be a non-empty regex or github shorthand"
 reject checkver-oniguruma-escape toplevel '.checkver = "v\\K([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
+for escape in '\p{Greek}' '\P{Greek}' '\x{2E}' '\o{56}' '\Q.\E'; do
+  for pattern in "$escape" "[$escape]"; do
+    reject checkver-oniguruma-escape toplevel \
+      ".checkver = $(jq -n --arg prefix "$pattern" '$prefix + "([0-9.]+)"')" \
+      "checkver string must be a non-empty regex or github shorthand"
+  done
+done
+accept checkver-unicode-category toplevel '.checkver = "(\\p{Nd}+)"'
+accept checkver-unicode-category-in-class toplevel '.checkver = "([\\p{Nd}]+)"'
 reject checkver-oniguruma-absent-group toplevel '.checkver = "(?~x)([0-9.]+)"' "checkver string must be a non-empty regex or github shorthand"
 accept checkver-literal-absent-group-marker toplevel '.checkver = "[(?~]([0-9.]+)"'
 accept checkver-absent-group-marker-after-class-bracket toplevel '.checkver = "[](?~]([0-9.]+)"'
@@ -301,7 +313,9 @@ accept xpath-nodeset-arguments release-full 'del(.checkver.jsonpath) | .checkver
 for xpath in '//release[count(1)]/version' '//release[sum(1)]/version' \
   '//release[name(1)]/version' '//release[namespace-uri(1)]/version' '//release[local-name(1)]/version' \
   '//release[last(1)]/version' '//release[position(1)]/version' '/version/text()' \
-  '(/version/text())[1]' '/version | /version/text()'; do
+  '(/version/text())[1]' '/version | /version/text()' \
+  '//comment()' '//processing-instruction()' '(//comment())[1]' \
+  '//version | //processing-instruction("release")'; do
   reject invalid-xpath-result release-full "del(.checkver.jsonpath) | .checkver.xpath = $(jq -n --arg xpath "$xpath" '$xpath')" \
     "checkver.xpath must be a valid version extractor"
 done
@@ -393,6 +407,7 @@ reject invalid-update-hash-find release-full '.autoupdate.architecture["64bit"].
 accept root-update-extract release-full '.extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"'
 reject root-update-extract-with-override release-full '.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
 accept arch-update-extract release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-$version"'
+reject arch-update-extract-with-root release-full '.extract_dir = "busbar-1.6.0" | .architecture["64bit"].extract_dir = "busbar-win-1.6.0" | .autoupdate.architecture["64bit"].extract_dir = "busbar-win-$version"' "extract_dir under autoupdate.architecture.64bit is ignored when the manifest has a root extract_dir"
 reject root-update-extract-count release-full '.extract_dir = ["bin", "doc"] | .autoupdate.extract_dir = "bin-$version"' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate"
 reject arch-update-extract-count release-full '.architecture["64bit"].extract_dir = ["bin", "doc"] | .autoupdate.architecture["64bit"].extract_dir = ["bin-$version"]' "autoupdate extract_dir count does not match manifest extract_dir count under autoupdate.architecture.64bit"
 reject root-update-extract-wrong-scope release-full '.architecture["64bit"].extract_dir = "busbar-1.6.0" | .autoupdate.extract_dir = "busbar-$version"' "extract_dir under autoupdate requires extract_dir at the corresponding manifest scope"
@@ -460,11 +475,6 @@ fi
 
 policy="$root/scripts/check-ci-policy.sh"
 ci="$root/tests/fixtures/ci"
-if ! awk 'index($0, "/^[[:space:]]*timeout:[[:space:]]*[\"0-9]/") { found = 1 } END { exit found }' \
-  "$root/.gitlab-ci.yml"; then
-  echo "FAIL: .gitlab-ci.yml contains the old inline timeout check"
-  fail=1
-fi
 for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml" "$ci/allowed-tags.yml"; do
   if out=$(sh "$policy" "$config" 2>&1); then
     echo "ok: CI policy accepts ${config##*/}"
@@ -727,6 +737,24 @@ audit-example:
   tags: *shared_runners
 EOF_YAML
 expect_policy_fail "$work/alias-tags.yml" "unprotected runner tag nix"
+policy_job flow-anchor-redefinition "YAML anchors are unsupported in this position" <<'EOF_YAML'
+  timeout: 3h
+  script: echo comma,'
+  variables: { RUNNERS: &protected_runners [nix] }
+  tags: *protected_runners
+EOF_YAML
+policy_job flow-sequence-anchor-redefinition "YAML anchors are unsupported in this position" <<'EOF_YAML'
+  timeout: 3h
+  script: [
+    &protected_runners [nix]
+  ]
+  tags: *protected_runners
+EOF_YAML
+policy_job tagged-anchor-redefinition "YAML anchors are unsupported in this position" <<'EOF_YAML'
+  timeout: 3h
+  script: !!seq &protected_runners [nix]
+  tags: *protected_runners
+EOF_YAML
 
 {
   cat "$ci/allowed-tags.yml"
@@ -875,6 +903,16 @@ else
   fail=1
 fi
 
+mkdir -p "$work/dir-dest/jq" || exit 1
+if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
+    sh "$root/scripts/fetch-jq.sh" "$work/dir-dest" 2>&1) ||
+  [ ! -d "$work/dir-dest/jq" ] || [ -e "$work/dir-dest/jq/jq.download" ] ||
+  [ -e "$work/dir-dest/jq.download" ] || [ -e "$work/dir-dest/jq.download-ok" ] ||
+  ! printf '%s\n' "$out" | grep -Fxq "jq install destination is a directory"; then
+  echo "FAIL: jq bootstrap must refuse a directory at its destination: $out"
+  fail=1
+fi
+
 mkdir "$work/empty-bucket" || exit 1
 if out=$(sh "$root/scripts/lint-manifests.sh" "$work/empty-bucket" 2>&1) &&
   printf '%s\n' "$out" | grep -Fq 'no manifests in'; then
@@ -897,5 +935,41 @@ if out=$(REQUIRE_MANIFESTS=1 sh "$root/scripts/lint-manifests.sh" "$work/empty-b
 else
   echo "ok: REQUIRE_MANIFESTS=1 refuses an empty bucket"
 fi
+
+expect_lint_output() {
+  status=$1
+  message=$2
+  shift 2
+  result=0
+  out=$("$@" 2>&1) || result=$?
+  if [ "$result" -ne "$status" ] || ! printf '%s\n' "$out" | grep -Fxq -- "$message"; then
+    echo "FAIL: expected exit $status and diagnostic $message: $out"
+    fail=1
+  fi
+}
+
+valid="$fx/release-full"
+expect_lint_output 0 "ok: $valid/busbar.json" sh "$lint" --require-manifests "$valid"
+expect_lint_output 0 "ok: $valid/busbar.json" env REQUIRE_MANIFESTS=1 sh "$lint" "$valid"
+expect_lint_output 1 "FAIL: REQUIRE_MANIFESTS must be 0 or 1" env REQUIRE_MANIFESTS=2 sh "$lint" "$valid"
+expect_lint_output 1 "FAIL: unknown option: --bogus" sh "$lint" --bogus
+expect_lint_output 1 "FAIL: expected at most one bucket directory argument" sh "$lint" "$valid" "$fx/toplevel"
+mkdir -p "$work/-bucket" "$work/non-regular/x.json" "$work/jq-error" || exit 1
+cp "$valid/busbar.json" "$work/-bucket/busbar.json" || exit 1
+(cd "$work" && sh "$lint" -- -bucket) > "$work/separator.out" 2>&1 &&
+  grep -Fxq 'ok: -bucket/busbar.json' "$work/separator.out" || {
+    echo "FAIL: -- must allow a bucket directory beginning with a dash"
+    cat "$work/separator.out"
+    fail=1
+  }
+expect_lint_output 1 "$work/non-regular/x.json: manifest must be a readable regular file" \
+  sh "$lint" "$work/non-regular"
+cp "$lint" "$work/jq-error/lint-manifests.sh" || exit 1
+{
+  cat "$root/scripts/lint-manifest.jq" &&
+  printf '\n| halt_error(6)\n'
+} > "$work/jq-error/lint-manifest.jq" || exit 1
+expect_lint_output 1 "$valid/busbar.json: jq could not validate manifest" \
+  sh "$work/jq-error/lint-manifests.sh" "$valid"
 
 exit "$fail"

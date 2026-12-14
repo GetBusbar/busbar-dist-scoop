@@ -38,7 +38,6 @@ def bad_rel_path($seg_re):
   or (path_segments | any(length > 255 or test("[. ]\\z") or (test($seg_re) | not)))
   or reserved_path;
 def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
-def bad_template_rel_path: bad_rel_path("\\A[A-Za-z0-9._$-]+\\z");
 def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
 def download_filename:
@@ -178,8 +177,9 @@ def check_license:
     "license must be a non-empty string or object"
   end;
 def has_oniguruma_syntax:
-  "\\\\[\\s\\S]" as $escape |
-  "\\\\[KRXhHOg]" as $unsupported_escape |
+  "\\\\(?:[xo]\\{[^}]*\\}|[pP]\\{[^}]*\\}|[\\s\\S])" as $escape |
+  "(?:L[ultmo]?|M[nce]?|N[dlo]?|P[cdseifo]?|S[mcko]?|Z[slp]?|C[cfson]?)" as $category |
+  "\\\\(?:[KRXhHOgQ]|[xo]\\{[^}]*\\}|[pP]\\{(?!\($category)\\})[^}]*\\})" as $unsupported_escape |
   "\\[:\\^?[A-Za-z]+:\\]" as $posix_class |
   "(?:[*+?]|\\{[0-9]+(?:,[0-9]*)?\\})\\+" as $possessive |
   "\\(\\?~" as $absent_group |
@@ -225,7 +225,7 @@ def xpath_arity:
     floor: [1, 1], ceiling: [1, 1], round: [1, 1]
   }[.];
 def xpath_expr:
-  def nodes: {rest: ., nodes: true, text_node: false};
+  def nodes: {rest: ., nodes: true, unsupported_node: false};
   def predicates:
     if .[0] == "[" then
       .[1:] | xpath_expr | .rest | xpath_take("]") | predicates
@@ -247,14 +247,14 @@ def xpath_expr:
                       "parent", "preceding", "preceding-sibling", "self")
          then .[2:] else error("unknown XPath axis") end
        else . end) |
-      (.[0] == "text" and .[1] == "(") as $text_node |
-      node_test | predicates | nodes | .text_node = $text_node
+      (.[1] == "(" and (.[0] | IN("text", "comment", "processing-instruction"))) as $unsupported_node |
+      node_test | predicates | nodes | .unsupported_node = $unsupported_node
     end;
   def path_tail:
     if .rest[0] == "/" or .rest[0] == "//" then
-      .text_node as $previous_text |
+      .unsupported_node as $previous_unsupported |
       .rest[1:] | .[0] as $step | step |
-      if $step == "." then .text_node = $previous_text else . end | path_tail
+      if $step == "." then .unsupported_node = $previous_unsupported else . end | path_tail
     else . end;
   def args($types):
     xpath_expr | ($types + [.nodes]) as $arg_types |
@@ -284,9 +284,9 @@ def xpath_expr:
   def union_tail:
     if .rest[0] == "|" then
       .nodes as $left_nodes |
-      .text_node as $left_text |
+      .unsupported_node as $left_unsupported |
       .rest[1:] | operand |
-      if $left_nodes and .nodes then .text_node = ($left_text or .text_node) | union_tail
+      if $left_nodes and .nodes then .unsupported_node = ($left_unsupported or .unsupported_node) | union_tail
       else error("XPath union requires node-sets") end
     else . end;
   def union_expr: operand | union_tail;
@@ -299,7 +299,7 @@ def xpath_expr:
   unary_expr | binary_tail;
 def is_xpath:
   is_nonempty_str and (test("[[:cntrl:]]") | not) and
-  (try (xpath_tokens | xpath_expr | .nodes and (.text_node | not) and (.rest | length == 0)) catch false);
+  (try (xpath_tokens | xpath_expr | .nodes and (.unsupported_node | not) and (.rest | length == 0)) catch false);
 
 def jsonpath_int64:
   (if startswith("-") then "9223372036854775808" else "9223372036854775807" end) as $limit |
@@ -467,6 +467,9 @@ def check_autoupdate:
               (if ($manifest | has("hash")) and has("hash") then
                 "hash under \($where) is ignored when the manifest has a root hash"
                else empty end),
+              (if ($manifest | has("extract_dir")) and has("extract_dir") then
+                "extract_dir under \($where) is ignored when the manifest has a root extract_dir"
+               else empty end),
               (if ($manifest | has("url")) and has("url") then
                 "url under \($where) is ignored when the manifest has a root url"
                else empty end),
@@ -517,6 +520,7 @@ def check_manifest:
                   "extract_dir", "architecture", "checkver", "autoupdate", "notes"]; "manifest"),
   (if .version == null or .version == "" then "missing version"
    elif (.version | is_semver | not) then "version must be valid semver: \(.version | display)"
+   elif (.version | length) > 255 then "version must be at most 255 characters"
    else empty end),
   (if .description == null or .description == "" then "missing description"
    elif (.description | is_nonempty_str | not) then "description must be a non-empty string"
