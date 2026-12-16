@@ -79,9 +79,8 @@ LC_ALL=C awk '
         if (flow_map[flow_depth] &&
             substr(s, i) ~ /^((timeout|tags|retry)[[:space:]]*:([[:space:],{}\[\]]|$)|("(timeout|tags|retry)"|\047(timeout|tags|retry)\047)[[:space:]]*:)/)
           flow_policy_key = 1
-        if (!approved_suffix &&
-            substr(s, i) ~ /^(BUSBAR_POOL_SUFFIX[[:space:]]*:([[:space:],{}\[\]]|$)|("BUSBAR_POOL_SUFFIX"|\047BUSBAR_POOL_SUFFIX\047)[[:space:]]*:)/)
-          report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
+        if (substr(s, i) ~ /^(BUSBAR_POOL_SUFFIX[[:space:]]*:([[:space:],{}\[\]]|$)|("BUSBAR_POOL_SUFFIX"|\047BUSBAR_POOL_SUFFIX\047)[[:space:]]*:)/)
+          report(NR, "BUSBAR_POOL_SUFFIX is retired and forbidden")
       }
       if (c == "\\" && flow_key[flow_depth])
         report(NR, "escaped YAML keys are unsupported")
@@ -222,9 +221,9 @@ LC_ALL=C awk '
       return
     }
     s = unquote(s)
-    if (s ~ /^(native|nix|linux|x86)$/)
-      report(line, "unprotected runner tag " s)
-    else if (s !~ /^[A-Za-z0-9_.-]+(\$\{BUSBAR_POOL_SUFFIX\})?$/)
+    if (s ~ /-protected$/)
+      report(line, "retired protected runner tag " s)
+    else if (s !~ /^[A-Za-z0-9_.-]+$/)
       report(line, "unsupported runner tag syntax")
   }
   function check_list(s, line,    items, count, i, name) {
@@ -364,8 +363,6 @@ LC_ALL=C awk '
     in_matrix = matrix_indent > 0
     inside_flow = anchor_flow || flow_depth
     anchors = count_anchors($0)
-    approved_suffix = rules && rule == 2 && indent > rule_indent &&
-                      s ~ /^variables:[[:space:]]+\{[[:space:]]*BUSBAR_POOL_SUFFIX:[[:space:]]*"-protected"[[:space:]]*\}$/
     flow_policy_key = 0
     if (flow_depth) {
       check_flow_keys(s)
@@ -499,10 +496,7 @@ LC_ALL=C awk '
         }
       }
       if (indent > rule_indent && rule >= 1) {
-        if (approved_suffix && !protected_suffix)
-          protected_suffix = 1
-        else
-          report(NR, "unexpected setting in workflow routing rule")
+        report(NR, "unexpected setting in workflow routing rule")
         next
       }
       if (indent <= rules_indent) rules = 0
@@ -541,10 +535,7 @@ LC_ALL=C awk '
         root_variable_indent = indent
     }
     if (key == "BUSBAR_POOL_SUFFIX") {
-      if (root_variables && s == field && indent == root_variable_indent && value == dq dq && !default_suffix)
-        default_suffix = 1
-      else
-        report(NR, "BUSBAR_POOL_SUFFIX assignment outside approved variables")
+      report(NR, "BUSBAR_POOL_SUFFIX is retired and forbidden")
     }
     if (key ~ /\\/) report(NR, "escaped YAML keys are unsupported")
     job_property = job_line && s == field && indent == job_indent && indent > 0
@@ -631,10 +622,6 @@ LC_ALL=C awk '
     if (retry_line) finish_retry()
     if (tag_line) finish_list()
     finish_job()
-    if (!default_suffix)
-      report(NR, "top-level variables must assign BUSBAR_POOL_SUFFIX to an empty string")
-    if (rule < 3 || !protected_suffix)
-      report(NR, "workflow.rules must assign the protected runner suffix before the default-branch fallback")
     if (rule != (mirror_workflow ? 5 : 4))
       report(NR, "workflow.rules must contain the complete ordered routing rules")
     exit failed

@@ -1184,7 +1184,7 @@ EOF_YAML
 policy_job missing-tags "job must declare an explicit non-empty tags list" <<'EOF_YAML'
   timeout: 3h
   variables:
-    tags: "nix-protected"
+    tags: "nix"
   script: echo ok
 EOF_YAML
 policy_job empty-tags "runner tag list must be non-empty" <<'EOF_YAML'
@@ -1209,7 +1209,7 @@ cat >> "$work/variable-keywords.yml" <<'EOF_YAML'
 
 audit-example:
   timeout: 3h
-  tags: [nix-protected, "true", "123"]
+  tags: [nix, "true", "123"]
   variables:
     timeout: "30s"
     tags: "nix"
@@ -1254,31 +1254,31 @@ if ! out=$(sh "$policy" "$work/matrix-keywords.yml" 2>&1); then
   echo "FAIL: CI policy must accept matrix variables named timeout, tags, and retry: $out"
   fail=1
 fi
-policy_job matrix-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+policy_job matrix-suffix "BUSBAR_POOL_SUFFIX is retired and forbidden" <<'EOF_YAML'
   timeout: 3h
   tags: [busbar]
   parallel:
     matrix:
       - BUSBAR_POOL_SUFFIX: [""]
 EOF_YAML
-policy_job flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+policy_job flow-suffix "BUSBAR_POOL_SUFFIX is retired and forbidden" <<'EOF_YAML'
   timeout: 3h
   variables: {BUSBAR_POOL_SUFFIX: ""}
 EOF_YAML
-policy_job multiline-flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+policy_job multiline-flow-suffix "BUSBAR_POOL_SUFFIX is retired and forbidden" <<'EOF_YAML'
   timeout: 3h
   variables: {example: "BUSBAR_POOL_SUFFIX: configured",
               "BUSBAR_POOL_SUFFIX": ""}
 EOF_YAML
 policy_job escaped-job-flow-suffix "escaped YAML keys are unsupported" <<'EOF_YAML'
   timeout: 3h
-  tags: [nix-protected]
+  tags: [nix]
   variables: {"BUSBAR_POOL_SUFF\x49X": ""}
   script: echo ok
 EOF_YAML
 policy_job escaped-rule-flow-suffix "escaped YAML keys are unsupported" <<'EOF_YAML'
   timeout: 3h
-  tags: [nix-protected]
+  tags: [nix]
   rules:
     - if: '$CI_COMMIT_BRANCH'
       variables: {
@@ -1286,23 +1286,23 @@ policy_job escaped-rule-flow-suffix "escaped YAML keys are unsupported" <<'EOF_Y
       }
   script: echo ok
 EOF_YAML
-policy_job block-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+policy_job block-suffix "BUSBAR_POOL_SUFFIX is retired and forbidden" <<'EOF_YAML'
   timeout: 3h
   variables:
     BUSBAR_POOL_SUFFIX: ""
 EOF_YAML
-policy_job rule-block-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+policy_job rule-block-suffix "BUSBAR_POOL_SUFFIX is retired and forbidden" <<'EOF_YAML'
   timeout: 3h
-  tags: [nix-protected]
+  tags: [nix]
   rules:
     - if: '$CI_COMMIT_BRANCH'
       variables:
         BUSBAR_POOL_SUFFIX: ""
   script: echo ok
 EOF_YAML
-policy_job rule-flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved variables" <<'EOF_YAML'
+policy_job rule-flow-suffix "BUSBAR_POOL_SUFFIX is retired and forbidden" <<'EOF_YAML'
   timeout: 3h
-  tags: [nix-protected]
+  tags: [nix]
   rules:
     - if: '$CI_COMMIT_BRANCH'
       variables: {BUSBAR_POOL_SUFFIX: ""}
@@ -1310,7 +1310,7 @@ policy_job rule-flow-suffix "BUSBAR_POOL_SUFFIX assignment outside approved vari
 EOF_YAML
 policy_job flow-explicit-key "YAML mapping keys must not use tags, anchors, or explicit key syntax" <<'EOF_YAML'
   timeout: 3h
-  tags: [nix-protected]
+  tags: [nix]
   variables: { ? BUSBAR_POOL_SUFFIX : -foo }
   script: echo ok
 EOF_YAML
@@ -1319,31 +1319,35 @@ policy_job tagged-key "YAML mapping keys must not use tags, anchors" <<'EOF_YAML
 EOF_YAML
 policy_job anchored-key "YAML mapping keys must not use tags, anchors" <<'EOF_YAML'
   timeout: 3h
-  &k tags: [nix-protected]
+  &k tags: [nix]
 EOF_YAML
 for indicator in '? timeout' '?: 3h'; do
   policy_job explicit-key "YAML mapping keys must not use tags, anchors, or explicit key syntax" <<EOF_YAML
   timeout: 3h
-  tags: [nix-protected]
+  tags: [nix]
   $indicator
 EOF_YAML
 done
-policy_job flow-tags "unprotected runner tag nix" <<'EOF_YAML'
-  tags: ["nix"]
+policy_job flow-tags "retired protected runner tag nix-protected" <<'EOF_YAML'
+  tags: ["nix-protected"]
 EOF_YAML
-policy_job quoted-tags "unprotected runner tag native" <<'EOF_YAML'
-  "tags": [nix-protected, "native"]
+policy_job quoted-tags "retired protected runner tag native-protected" <<'EOF_YAML'
+  "tags": [nix, "native-protected"]
 EOF_YAML
-policy_job continued-tags "unprotected runner tag x86" <<'EOF_YAML'
+policy_job continued-tags "retired protected runner tag x86-protected" <<'EOF_YAML'
   'tags':
     [
-      nix-protected,
-      'x86'
+      nix,
+      'x86-protected'
     ]
 EOF_YAML
-policy_job block-tags "unprotected runner tag nix" <<'EOF_YAML'
+policy_job block-tags "retired protected runner tag nix-protected" <<'EOF_YAML'
   tags:
-    - "nix"
+    - "nix-protected"
+EOF_YAML
+policy_job suffix-tag "unsupported runner tag syntax" <<'EOF_YAML'
+  timeout: 3h
+  tags: ["nix${BUSBAR_POOL_SUFFIX}"]
 EOF_YAML
 policy_job null-block-tag "runner tags must be strings" <<'EOF_YAML'
   timeout: 3h
@@ -1357,21 +1361,21 @@ policy_job multiline-block-tag "multiline block-form runner tags are unsupported
     - build-farm
       east
 EOF_YAML
-policy_job anchored-tags "unprotected runner tag linux" <<'EOF_YAML'
-  tags: &runners ['linux']
+policy_job anchored-tags "retired protected runner tag linux-protected" <<'EOF_YAML'
+  tags: &runners ['linux-protected']
 EOF_YAML
 cat "$ci/allowed-tags.yml" > "$work/alias-tags.yml" || exit 1
 cat >> "$work/alias-tags.yml" <<'EOF_YAML'
-.shared-runners: &shared_runners [nix]
+.shared-runners: &shared_runners [nix-protected]
 audit-example:
   tags: *shared_runners
 EOF_YAML
-expect_policy_fail "$work/alias-tags.yml" "unprotected runner tag nix"
+expect_policy_fail "$work/alias-tags.yml" "retired protected runner tag nix-protected"
 cat "$ci/allowed-tags.yml" > "$work/duplicate-scalar-anchor.yml" || exit 1
 cat >> "$work/duplicate-scalar-anchor.yml" <<'EOF_YAML'
 .original-runner: &runner nix
 .audit-runners: &audit_runners [*runner]
-.replacement-runner: &runner nix-protected
+.replacement-runner: &runner linux
 audit-example:
   timeout: 3h
   tags: *audit_runners
@@ -1443,8 +1447,8 @@ awk '{ sub(/ \|\| \$CI_PIPELINE_SOURCE/, " \&\& $CI_PIPELINE_SOURCE"); print }' 
 expect_policy_fail "$work/workflow-and.yml" "incorrect workflow.rules routing or rule order"
 sed 's/qa|main/qa |main/' "$ci/held-mirror.yml" > "$work/workflow-regex-space.yml" || exit 1
 expect_policy_fail "$work/workflow-regex-space.yml" "incorrect workflow.rules routing or rule order"
-awk '!/variables: \{BUSBAR_POOL_SUFFIX:/' "$ci/allowed-tags.yml" > "$work/workflow-no-suffix.yml"
-expect_policy_fail "$work/workflow-no-suffix.yml" "workflow.rules must assign the protected runner suffix"
+awk '{ print } /- if:.*CI_COMMIT_REF_PROTECTED/ { print "      variables: {BUSBAR_POOL_SUFFIX: \"-protected\"}" }' "$ci/allowed-tags.yml" > "$work/workflow-with-suffix.yml"
+expect_policy_fail "$work/workflow-with-suffix.yml" "BUSBAR_POOL_SUFFIX is retired and forbidden"
 awk '/- if:.*CI_COMMIT_REF_PROTECTED/ { print "    - if: '\''$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\''" } { print }' "$ci/allowed-tags.yml" > "$work/workflow-fallback-first.yml"
 expect_policy_fail "$work/workflow-fallback-first.yml" "incorrect workflow.rules routing or rule order"
 for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml"; do
