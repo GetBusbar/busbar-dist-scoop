@@ -4,30 +4,29 @@ workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_PIPELINE_SOURCE == "web")'
-      variables: {BUSBAR_POOL_SUFFIX: "-protected"}
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "web"'
 
 variables:
-  BUSBAR_POOL_SUFFIX: ""
+  GIT_DEPTH: "1"
 
 .safe-runners:
-  "tags": &protected_runners
-    - "native-protected"
-    - 'nix${BUSBAR_POOL_SUFFIX}'
+  "tags": &base_runners
+    - "native"
+    - 'nix'
 
 manifest-lint:
   'timeout': "3h"
-  tags: *protected_runners
+  tags: *base_runners
   script: echo ok
 
 ci-pool-tags:
   timeout: 3h
   tags:
-    ["x86-protected", 'linux-protected']
+    ["x86", 'linux']
   script: echo ok
 
 mirror:
   timeout: 6h
-  tags: [native-protected]
+  tags: [native]
   script: sh scripts/mirror.sh
