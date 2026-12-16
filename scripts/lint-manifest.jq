@@ -356,10 +356,9 @@ def check_download_contents($url; $bin; $extract_dir; $where):
     ($urls[] | select(has_unresolved_placeholder) |
       "url\($where) contains an unexpanded placeholder: \(. | display)")
    else empty end),
-  (if (($file | split("/") | last) == "busbar.json") then
-    ($urls[] | select(is_approved_busbar_download_url | not) |
-      "url\($where) must use an approved Busbar download host (getbusbar.com or github.com/GetBusbar): \(. | display)")
-   else empty end),
+  # Every bucket manifest ships through the official channel, not only busbar.json.
+  ($urls[] | select(is_approved_busbar_download_url | not) |
+    "url\($where) must use an approved Busbar download host (getbusbar.com or github.com/GetBusbar): \(. | display)"),
   [$urls[] | download_filename] as $filenames |
   ([$filenames[] | select(extractable_filename)] | length) as $extractable |
   (if $extractable == 0 then
