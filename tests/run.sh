@@ -116,6 +116,26 @@ accept_generic() {
     jq "$3" "$fx/$2/busbar.json" > "$work/$1/pkg.json" || exit 1
   expect_pass "$1" "$work"
 }
+# Refuse a generic manifest alongside busbar.json. Optional $5 must not be reported.
+reject_generic() {
+  mkdir -p "$work/$1" &&
+    cp "$fx/release-full/busbar.json" "$work/$1/busbar.json" &&
+    jq "$3" "$fx/$2/busbar.json" > "$work/$1/pkg.json" || exit 1
+  generic_path=$(display_path "$work/$1/pkg.json") || exit 1
+  if out=$(sh "$lint" "$work/$1" 2>&1); then
+    echo "FAIL: $1 must be refused"
+    fail=1
+  elif ! printf '%s\n' "$out" |
+    PREFIX="$generic_path: $4" awk 'index($0, ENVIRON["PREFIX"]) == 1 { found=1 } END { exit !found }'; then
+    echo "FAIL: $1 refused without the expected file diagnostic ($4): $out"
+    fail=1
+  elif [ -n "${5:-}" ] && printf '%s\n' "$out" | grep -Fq -- "$5"; then
+    echo "FAIL: $1 must not report ($5): $out"
+    fail=1
+  else
+    echo "ok: $1 refused ($4)"
+  fi
+}
 
 # The app, separators, sanitized URL and .download take 63 characters.
 cache_url='.url = "https://getbusbar.com/busbar.zip?x=1#/payload.zip"'
@@ -413,6 +433,9 @@ reject unapproved-download-host toplevel '.url = "https://127.0.0.1/busbar-1.6.0
 reject url-dotdot-host-bypass toplevel '.url = "https://github.com/GetBusbar/../attacker/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
 reject url-pct-dotdot-host-bypass toplevel '.url = "https://github.com/GetBusbar/%2e%2e/attacker/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
 reject autoupdate-unapproved-host release-full '.autoupdate.architecture["64bit"].url = "https://evil.example/v$version/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must use an approved Busbar download host"
+# The host allowlist covers every bucket manifest, not only busbar.json.
+reject_generic generic-unapproved-download-host toplevel '.url = "https://attacker.example/busbar-cli-1.6.0-x86_64-pc-windows-msvc.zip" | .bin = "busbar-cli.exe"' "url (top level, no architecture block) must use an approved Busbar download host"
+accept github-release-download-host toplevel '.url = "https://github.com/GetBusbar/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"'
 reject autoupdate-custom-match-busbar release-full '.checkver = "v([0-9.]+)-(?<build>[0-9]+)" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$matchBuild/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must not depend on custom checkver captures"
 reject autoupdate-custom-match-header-busbar release-full '.checkver = "v([0-9.]+)-(?<header>[0-9]+)" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$matchHeader/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must not depend on custom checkver captures"
 reject autoupdate-version-only-in-fragment release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-x86_64-pc-windows-msvc.zip#/$version.zip"' "url under autoupdate.architecture.64bit must contain the \$version placeholder"
@@ -731,20 +754,29 @@ reject update-hash-sourceforge-auto release-full "$sourceforge_update | del(.aut
   "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
 reject update-hash-sourceforge-download-mode release-full "$sourceforge_update"' | .autoupdate.hash = {mode: "download"}' \
   "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
-accept_generic update-hash-sourceforge-checksum-override release-full "$sourceforge_update"' | .autoupdate.hash = {mode: "download", url: "$url.sha256"}'
-accept_generic update-hash-sourceforge-nonproject-url release-full '
+unapproved_update_host="url under autoupdate.architecture.64bit must use an approved Busbar download host"
+# A checksum URL suppresses automatic hashing; only the host allowlist still applies.
+reject_generic update-hash-sourceforge-checksum-override release-full \
+  "$sourceforge_update"' | .autoupdate.hash = {mode: "download", url: "$url.sha256"}' \
+  "$unapproved_update_host" "automatically selects"
+reject_generic update-hash-sourceforge-nonproject-url release-full '
   .autoupdate.architecture["64bit"].url = "https://sourceforge.net/busbar/$version/busbar.zip" |
   del(.autoupdate.hash)
-'
+' "$unapproved_update_host" "automatically selects"
 for host in GitHub FossHub; do
   case "$host" in
-    GitHub) url='https://github.com/busbar/busbar/releases/download/$version/busbar.zip' ;;
+    GitHub) url='https://github.com/GetBusbar/busbar/releases/download/$version/busbar.zip' ;;
     FossHub) url='https://www.fosshub.com/Busbar.html?dwl=busbar-$version.zip#/busbar.zip' ;;
   esac
   host_update=".autoupdate.architecture[\"64bit\"].url = \"$url\""
   reject "update-hash-$host-auto" release-full "$host_update" \
     "autoupdate.hash automatically selects $host hashing"
-  accept_generic "update-hash-$host-download-override" release-full "$host_update"' | .autoupdate.hash.url = "$url.sha256"'
+  override='.autoupdate.hash.url = "$url.sha256"'
+  case "$host" in
+    GitHub) accept_generic "update-hash-$host-download-override" release-full "$host_update | $override" ;;
+    FossHub) reject_generic "update-hash-$host-download-override" release-full "$host_update | $override" \
+      "$unapproved_update_host" "automatically selects" ;;
+  esac
 done
 accept update-urls-literal-dollar release-full '
   .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$/busbar-x86_64-pc-windows-msvc.zip" |
