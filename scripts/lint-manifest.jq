@@ -20,11 +20,14 @@ def is_nonempty_str: (type == "string") and test("\\S");
 def has_unresolved_placeholder: test("\\$[A-Za-z0-9_]+");
 def is_semver:
   (type == "string") and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
+def max_url_length: 2048;
+def max_url_count: 16;
 def is_https_url:
   (type == "string") and
+  (length <= max_url_length) and
   (contains("\\") | not) and
   (test("[\"<>|]") | not) and
-  (test("[\\x00-\\x1f\\x7f]") | not) and
+  (test("[\\x00-\\x1f\\x7f\u0080-\u009f\u2028\u2029]") | not) and
   ([capture("\\Ahttps://(?<host>[A-Za-z0-9.-]+)(?::(?<port>[0-9]+))?([/?#][^[:space:]]*)?\\z")][0] as $url |
     $url != null and
     ($url.host | split(".") | all(test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\z"))) and
@@ -44,14 +47,14 @@ def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
 def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
 def download_filename:
-  split("/") | last |
+  (split("/") | last // "") |
   (([capture(".*[?=]+(?<n>[\\w._-]+)\\z") | .n | ascii_downcase | select(contains(".") or reserved_device)][0])
    // ((split("?")[0] // "") | ascii_downcase));
 def download_urls: if type == "array" then .[] else . end;
 def extractable_filename:
   (test("\\.exe\\z") | not) and
   test("\\.(zip|msi)\\z|\\.(001|7z|bz(ip)?2?|gz|img|iso|lzma|lzh|nupkg|rar|tar|t[abgpx]z2?|t?zst|xz)(\\.[^0-9.]+)?\\z");
-def cache_extension: split("/") | last | [scan("\\.[^.]+\\z")][0] // "";
+def cache_extension: (split("/") | last // "") | [scan("\\.[^.]+\\z")][0] // "";
 # SHA-256 (FIPS 180-4). jq has no bitwise operators. Keep words unsigned
 # and use a four-bit lookup to XOR eight nibbles per word.
 def sha256_xor_table:
@@ -151,7 +154,9 @@ def legacy_cache_key:
   gsub("(?:[^\\p{L}\\p{Mn}\\p{Nd}\\p{Pc}.\\-]|[\\x{10000}-\\x{10FFFF}])+"; "_") |
   ascii_downcase;
 def check_download_url($where):
-  if is_https_url then
+  if (type == "string") and (length > max_url_length) then
+    "url\($where) exceeds maximum length of \(max_url_length) characters: \(. | display)"
+  elif is_https_url then
     # Scoop passes the original URL, including any rename fragment, to GetExtension.
     (cache_extension |
       select(test("[<>:\"\\\\|?*\\[\\][:cntrl:]]| \\z")) |
@@ -170,13 +175,15 @@ def check_url($val; $where):
     $val | check_download_url($where)
   elif ($val | type) == "array" then
     if ($val | length) == 0 then "url\($where) must not be empty"
+    elif ($val | length) > max_url_count then
+      "url\($where) must not contain more than \(max_url_count) entries"
     else
       (if ($val | length) != ($val | unique | length) then "duplicate url\($where)" else empty end),
-      ([$val[] | select(is_https_url) | download_filename] |
+      ([$val[] | select(is_https_url and length <= max_url_length) | download_filename] |
         if length != (unique | length) then "duplicate download destination filename\($where)" else empty end),
-      ([$val[] | select(is_https_url) | legacy_cache_key] |
+      ([$val[] | select(is_https_url and length <= max_url_length) | legacy_cache_key] |
         if length != (unique | length) then "duplicate Scoop legacy cache key\($where)" else empty end),
-      (if all($val[]; (is_https_url | not) or (length <= 2048 and (legacy_cache_key | length) <= 255)) then
+      (if all($val[]; (is_https_url | not) or (length <= max_url_length and (legacy_cache_key | length) <= 255)) then
          check_fresh_cache_keys($val; $where)
        else empty end),
       ($val[] | check_download_url($where))
@@ -198,9 +205,9 @@ def check_hash($val; $where):
   end;
 def download_count: if type == "array" then length else 1 end;
 def check_cache_filename($version; $where):
-  select($version | is_semver) |
+  select(($version | is_semver) and ((type == "string") or (type == "array" and length <= max_url_count))) |
   download_urls |
-  select(is_https_url) |
+  select(is_https_url and length <= max_url_length) |
   ($file | split("/") | last | sub("\\.json$"; "")) as $app |
   "\($app)#\($version)#" as $prefix |
   (legacy_cache_key |
@@ -264,7 +271,7 @@ def decode_percent:
       else [.] | implode end
     end; "i");
 def url_source_filename:
-  split("#")[0] | split("?")[0] | split("/") | last | decode_percent | ascii_downcase;
+  ((split("#")[0] // "") | split("?")[0] // "") | (split("/") | last // "") | decode_percent | ascii_downcase;
 def is_non_windows_download:
   [url_source_filename, download_filename] | any(
     test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z")
@@ -323,8 +330,8 @@ def check_bin($val; $where):
 def bin_targets:
   download_urls | if type == "array" then .[0] else . end | strings;
 def url_embedded_versions($ver):
-  ($ver | split("+")[0]) as $want_base |
-  (split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0) | decode_percent)) as $segs |
+  ($ver | split("+")[0] // "") as $want_base |
+  ((split("#")[0] // "") | split("?")[0] // "" | sub("\\Ahttps://[^/]+"; "") | split("/") | map(select(length > 0) | decode_percent)) as $segs |
   [
     # Directory segments: exact tag/version segment like /v1.6.0/, /1.6.0-rc.1/, or /v1.6.0+build.1/.
     ($segs[:-1][] |
@@ -343,13 +350,13 @@ def url_embedded_versions($ver):
       .[0] | select(if ($ver | length) == 0 then true elif contains("+") then . != $ver else . != $want_base end))
   ] | unique;
 def check_url_version($url; $ver; $where):
-  select($ver | is_semver) |
-  ($url | download_urls | strings | select(is_https_url) |
+  select(($ver | is_semver) and ((($url | type) == "string") or (($url | type) == "array" and ($url | length) <= max_url_count))) |
+  ($url | download_urls | strings | select(is_https_url and length <= max_url_length) |
     url_embedded_versions($ver)[] |
     "url\($where) references version \(. | display) instead of manifest version \($ver | display)");
 def check_download_contents($url; $bin; $extract_dir; $where):
   [$url | download_urls] as $urls |
-  select(($urls | length) > 0 and all($urls[]; is_https_url)) |
+  select(($urls | length) > 0 and ($urls | length) <= max_url_count and all($urls[]; is_https_url and length <= max_url_length)) |
   ($urls[] | select(is_non_windows_download) |
     "non-Windows download asset\($where): \(. | display)"),
   ($urls[] | select(is_wrong_arch_download($where)) |
@@ -733,6 +740,8 @@ def check_update_hash($where):
     else empty end),
     (if (has("url") | not) or (.url | is_nonempty_str | not) then
       "\($where).url must be an https:// URL ending in /SHA256SUMS after expansion"
+    elif (.url | length) > max_url_length then
+      "\($where).url exceeds maximum length of \(max_url_length) characters"
     else
       # A pinned checksum file has no entry for other versions, so Scoop would fall back to TOFU hashing.
       .url | url_embedded_versions("")[] | "\($where).url contains hardcoded version \(. | display)"
@@ -801,7 +810,10 @@ def hash_url_substitutions:
 def check_effective_update_hash($urls; $hash; $captures; $current; $where):
   ([$urls | download_urls | strings] as $download_templates |
    ($hash.url | is_nonempty_str) as $needs_substitutions |
-   if $download_templates != [] or $needs_substitutions then
+   if ($download_templates | length) <= max_url_count and
+      all($download_templates[]; length <= max_url_length) and
+      ((($hash.url | type) != "string") or (($hash.url | length) <= max_url_length)) and
+      ($download_templates != [] or $needs_substitutions) then
      [($captures + update_samples($current)) as $sample |
        (if $download_templates == [] then null
         else $download_templates[] | expand_update_template($sample) end) as $download |
@@ -846,7 +858,7 @@ def check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope):
   [$bin | bin_targets | ascii_downcase] as $targets |
   [$expanded[] | download_filename | select(extractable_filename | not)] as $direct |
   ( # Even with an archive present, preserve bin targets supplied by a direct download.
-    ($current_url | download_urls | strings | download_filename | select(extractable_filename | not)) as $name |
+    ($current_url | download_urls | strings | select(is_https_url) | download_filename | select(extractable_filename | not)) as $name |
     select(($targets | index($name) != null) and ($direct | index($name) == null)) |
     "bin target does not match a download destination filename\($scope): \($name | display)"
   ),
@@ -863,7 +875,7 @@ def check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope):
   );
 def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $current; $where):
   [$url | download_urls] as $urls |
-  select(all($urls[]; is_https_url)) |
+  select(($urls | length) <= max_url_count and all($urls[]; is_https_url and length <= max_url_length)) |
   " under \($where)" as $scope |
   ([($urls[] | strings | select(is_https_url) | url_embedded_versions("")[] |
       "url\($scope) contains hardcoded version \(. | display)"),
@@ -875,6 +887,10 @@ def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $c
     check_download_contents($expanded; $bin; $extract_dir; $scope),
     check_url_version($urls | map(gsub("\\$version(?=[A-Za-z])"; "VERSION") | expand_update_template($sample)); $sample.version; $scope),
     check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope))]) | unique[];
+def has_custom_checkver_capture($captures):
+  . as $template |
+  any($captures | keys_unsorted[]; . as $key | $template | contains("$" + $key)) or
+  test("\\$match(?!Head|Tail)");
 def check_update_fields($where; $target; $root; $root_update; $captures; $current):
   ($target.url) as $manifest_url |
   ([.url, .extract_dir, .hash] | check_update_capture_references($captures; $where)),
@@ -886,9 +902,7 @@ def check_update_fields($where; $target; $root; $root_update; $captures; $curren
       select(is_https_url and ((split("#")[0] | contains("$version")) | not)) |
       "url under \($where) must contain the $version placeholder"),
     (if (($file | split("/") | last) == "busbar.json") then
-      (.url | download_urls | strings | . as $template |
-        select(any($captures | keys_unsorted[]; . as $key | $template | contains("$" + $key)) or
-          test("\\$match(?!(?:Head|Tail)(?![A-Za-z0-9_]))[A-Za-z0-9_]+")) |
+      (.url | download_urls | strings | select(has_custom_checkver_capture($captures)) |
         "url under \($where) must not depend on custom checkver captures (breaks pinned-version installs): \(. | display)")
      else empty end),
     (if ($manifest_url | type == "string" or type == "array") and
@@ -899,8 +913,7 @@ def check_update_fields($where; $target; $root; $root_update; $captures; $curren
   else empty end),
   check_extract_field(.; "extract_dir"; " under \($where)"; "\\A[A-Za-z0-9._$-]+\\z"),
   (.extract_dir | download_urls | strings | select(contains("$")) | . as $template |
-    (if any($captures | keys_unsorted[]; . as $key | $template | contains("$" + $key)) or
-        test("\\$match(?!Head|Tail)") then
+    (if has_custom_checkver_capture($captures) then
       "custom checkver captures are not allowed in extract_dir under \($where): \(. | display)"
     else
       [update_samples($current) as $sample | $template | expand_update_template($sample)] | unique[] |
@@ -915,6 +928,10 @@ def check_update_fields($where; $target; $root; $root_update; $captures; $curren
       (.extract_dir | download_count) != ($target.extract_dir | download_count) then
     "autoupdate extract_dir count does not match manifest extract_dir count under \($where)"
   else empty end),
+  (if (($file | split("/") | last) == "busbar.json") then
+    (.hash? | objects | .url | strings | select(has_custom_checkver_capture($captures)) |
+      "\($where).hash.url must not depend on custom checkver captures (breaks pinned-version installs): \(. | display)")
+   else empty end),
   (if has("hash") then .hash | check_update_hash("\($where).hash") else empty end);
 def check_autoupdate:
   if has("autoupdate") then
@@ -1061,9 +1078,9 @@ def check_conflicting_url_hashes:
        to_entries[] | select((.key | valid_arch) and (.value | type == "object")) | .value |
        {u: [(if .url == null then $root.url else .url end) | download_urls],
         h: [(if .hash == null then $root.hash else .hash end) | download_urls]})
-    | select((.u | length) == (.h | length))
+    | select((.u | length) == (.h | length) and (.u | length) <= max_url_count)
     | range(0; .u | length) as $i
-    | select((.u[$i] | is_https_url) and (.h[$i] | is_sha256))
+    | select((.u[$i] | is_https_url) and (.u[$i] | length <= max_url_length) and (.h[$i] | is_sha256))
     | {url: (.u[$i] | canonical_download_url), hash: .h[$i]}
   ] | group_by(.url)[] | select(([.[].hash] | unique | length) > 1) |
     "conflicting sha256 hashes for download url: \(.[0].url | display)";
