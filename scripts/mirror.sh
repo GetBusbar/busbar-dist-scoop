@@ -18,8 +18,15 @@ cleanup() { rm -rf "$work"; }
 trap cleanup EXIT INT TERM
 
 if [ -n "${CI_COMMIT_BRANCH:-}" ] && [ -n "${CI_COMMIT_SHA:-}" ]; then
-  remote_sha=$(git ls-remote --heads origin "refs/heads/$CI_COMMIT_BRANCH" 2>/dev/null | awk 'NR==1{print $1}')
-  if [ -n "$remote_sha" ] && [ "$remote_sha" != "$CI_COMMIT_SHA" ]; then
+  expected_ref="refs/heads/$CI_COMMIT_BRANCH"
+  ls_out=$(git ls-remote --exit-code --heads origin "$expected_ref") \
+    || { echo "mirror: cannot determine remote head for $expected_ref" >&2; exit 1; }
+  remote_sha=$(printf '%s\n' "$ls_out" | awk -v ref="$expected_ref" '$2 == ref { print $1; exit }')
+  if [ -z "$remote_sha" ]; then
+    echo "mirror: exact ref $expected_ref not found in remote heads" >&2
+    exit 1
+  fi
+  if [ "$remote_sha" != "$CI_COMMIT_SHA" ]; then
     echo "mirror: skipping stale commit $CI_COMMIT_SHA (head of $CI_COMMIT_BRANCH is $remote_sha)"
     exit 0
   fi
