@@ -17,6 +17,14 @@ hdr="$work/job-token.h"
 cleanup() { rm -rf "$work"; }
 trap cleanup EXIT INT TERM
 
+if [ -n "${CI_COMMIT_BRANCH:-}" ] && [ -n "${CI_COMMIT_SHA:-}" ]; then
+  remote_sha=$(git ls-remote --heads origin "refs/heads/$CI_COMMIT_BRANCH" 2>/dev/null | awk 'NR==1{print $1}')
+  if [ -n "$remote_sha" ] && [ "$remote_sha" != "$CI_COMMIT_SHA" ]; then
+    echo "mirror: skipping stale commit $CI_COMMIT_SHA (head of $CI_COMMIT_BRANCH is $remote_sha)"
+    exit 0
+  fi
+fi
+
 (umask 077; printf 'JOB-TOKEN: %s\n' "$CI_JOB_TOKEN" > "$hdr")
 bin="busbar-release-$target"
 url="$CI_API_V4_URL/projects/29/packages/generic/busbar-release-tools/$REV/$bin"
