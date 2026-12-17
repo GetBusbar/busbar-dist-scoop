@@ -2,6 +2,7 @@
 # Self-test of scripts/lint-manifests.sh against tests/fixtures: each case must pass or fail as named, and a
 # failure must name the manifest and the reason. Runs in CI even while bucket/ holds no manifest yet.
 set -u
+unset CI_COMMIT_BRANCH CI_COMMIT_TAG
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
 if [ "${1:-}" = --print-root ]; then
   printf '%s\n' "$root"
@@ -1935,7 +1936,7 @@ else
   echo "ok: mirror refuses a suffix-matching decoy ref"
 fi
 rm -rf "$work/mirror-state" && mkdir "$work/mirror-state" || exit 1
-if ! PATH="$work/mirror-bin:$PATH" TMPDIR="$work/mirror-tmp" MIRROR_STATE="$work/mirror-state" \
+if ! env -u CI_COMMIT_BRANCH -u CI_COMMIT_TAG PATH="$work/mirror-bin:$PATH" TMPDIR="$work/mirror-tmp" MIRROR_STATE="$work/mirror-state" \
     MIRROR_CASE=stall MIRROR_BINARY="$work/mirror-binary" \
     CI_COMMIT_SHA="$mirror_head" CI_JOB_TOKEN=test-token CI_API_V4_URL=https://gitlab.example/api/v4 \
     perl -MPOSIX=WNOHANG -e '
