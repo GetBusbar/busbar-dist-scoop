@@ -74,7 +74,7 @@ expect_fail arch-no-url "missing url under architecture.64bit"
 expect_fail no-hash "missing hash"
 expect_fail http-homepage "homepage must be an https:// URL"
 expect_fail http-url "url (top level, no architecture block) must be an https:// URL"
-expect_fail http-autoupdate 'autoupdate.hash.mode must be "download"'
+expect_fail http-autoupdate 'autoupdate.hash.url must be an https:// URL ending in /SHA256SUMS after expansion'
 expect_fail bad-hash-short "hash (top level, no architecture block) must be a 64-char lowercase hex sha256"
 expect_fail bad-hash-upper "hash (top level, no architecture block) must be a 64-char lowercase hex sha256"
 
@@ -450,7 +450,7 @@ reject url-query-wrong-filename toplevel '.url = "https://getbusbar.com/download
 accept url-query-file-param toplevel '.url = "https://getbusbar.com/dl?file=busbar.exe" | .bin = "busbar.exe"'
 reject notes-ansi-escape toplevel '.notes = "\u001b[2Jspoof"' "notes contains disallowed control characters"
 reject description-ansi-escape toplevel '.description = "Busbar \u001b[31mred"' "description contains disallowed control characters"
-reject autoupdate-empty-url-clean-diag release-full '.autoupdate.architecture["64bit"].url = "" | .autoupdate.architecture["64bit"].hash = {"url":"https://getbusbar.com/$version/SHA256SUMS","mode":"download"}' "url under autoupdate.architecture.64bit must be an https:// URL"
+reject autoupdate-empty-url-clean-diag release-full '.autoupdate.architecture["64bit"].url = "" | .autoupdate.architecture["64bit"].hash = {"url":"https://getbusbar.com/$version/SHA256SUMS"}' "url under autoupdate.architecture.64bit must be an https:// URL"
 reject autoupdate-unapproved-host release-full '.autoupdate.architecture["64bit"].url = "https://evil.example/v$version/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must use an approved Busbar download host"
 # The host allowlist covers every bucket manifest, not only busbar.json.
 reject_generic generic-unapproved-download-host toplevel '.url = "https://attacker.example/busbar-cli-1.6.0-x86_64-pc-windows-msvc.zip" | .bin = "busbar-cli.exe"' "url (top level, no architecture block) must use an approved Busbar download host"
@@ -747,36 +747,41 @@ reject unresolved-update-url-array-placeholder release-full '
   .autoupdate.architecture["64bit"].url = [.autoupdate.architecture["64bit"].url, "https://getbusbar.com/download/busbar/v$version/$verison/extra.zip"]
 ' 'url under autoupdate.architecture.64bit contains an unresolved placeholder after expansion'
 reject invalid-update-hash release-full '.autoupdate.hash = []' "autoupdate.hash must be an object"
-hash_mode_error='autoupdate.hash.mode must be "download": only mode "download" guarantees SHA-256'
+hash_mode_error='autoupdate.hash.mode must be "extract" (or omitted): mode "download" uses trust-on-first-use instead of SHA256SUMS'
+hash_url_error='autoupdate.hash.url must be an https:// URL ending in /SHA256SUMS after expansion'
 reject invalid-update-hash-field release-full '.autoupdate.hash.mode = []' "$hash_mode_error"
-reject update-hash-empty-object release-full '.autoupdate.hash = {}' "$hash_mode_error"
-reject update-hash-url-only release-full '.autoupdate.hash = {url: "$baseurl/SHA256SUMS"}' "$hash_mode_error"
-for mode in extract json xpath rdf metalink fosshub sourceforge github extrat Download; do
+reject update-hash-empty-object release-full '.autoupdate.hash = {}' "$hash_url_error"
+accept update-hash-url-only release-full '.autoupdate.hash = {url: "$baseurl/SHA256SUMS"}'
+accept update-hash-extract-mode release-full '.autoupdate.hash = {mode: "extract", url: "$baseurl/SHA256SUMS"}'
+for mode in download json xpath rdf metalink fosshub sourceforge github extrat Extract Download; do
   reject "update-hash-mode-$mode" release-full \
-    ".autoupdate.hash = {mode: \"$mode\", url: \"https://getbusbar.com/checksums\"}" "$hash_mode_error"
+    ".autoupdate.hash = {mode: \"$mode\", url: \"https://getbusbar.com/v\$version/SHA256SUMS\"}" "$hash_mode_error"
 done
 reject update-hash-json-selector release-full \
   '.autoupdate.hash = {mode: "json", url: "$baseurl/checksums.json", jsonpath: "$.sha256"}' "$hash_mode_error"
 reject update-hash-xpath-selector release-full \
   '.autoupdate.hash = {mode: "xpath", url: "$baseurl/checksums.xml", xpath: "//sha256"}' "$hash_mode_error"
 reject update-hash-extract-selector release-full \
-  '.autoupdate.hash = {mode: "extract", url: "$baseurl/SHA256SUMS", regex: "^$sha256$"}' "$hash_mode_error"
-reject update-hash-architecture-mode release-full '.autoupdate.architecture["64bit"].hash = {mode: "json"}' \
-  'autoupdate.architecture.64bit.hash.mode must be "download"'
+  '.autoupdate.hash = {mode: "extract", url: "$baseurl/SHA256SUMS", regex: "^$sha256$"}' \
+  'unknown field under autoupdate.hash: "regex"'
+reject update-hash-architecture-mode release-full '.autoupdate.architecture["64bit"].hash = {mode: "download", url: "$baseurl/SHA256SUMS"}' \
+  'autoupdate.architecture.64bit.hash.mode must be "extract"'
 for selector in jsonpath jp xpath regex find; do
-  reject "update-hash-download-$selector" release-full ".autoupdate.hash.$selector = \"selector\"" \
+  reject "update-hash-extract-$selector" release-full ".autoupdate.hash.$selector = \"selector\"" \
     "unknown field under autoupdate.hash: \"$selector\""
 done
-accept update-hash-download-without-url release-full '.autoupdate.hash = {mode: "download"}'
+reject update-hash-download-without-url release-full '.autoupdate.hash = {mode: "download"}' "$hash_mode_error"
+reject update-hash-extract-without-url release-full '.autoupdate.hash = {mode: "extract"}' "$hash_url_error"
+reject update-hash-non-sha256sums-url release-full '.autoupdate.hash = {url: "$url.sha256"}' "$hash_url_error"
 sourceforge_update='.autoupdate.architecture["64bit"].url = "https://downloads.sourceforge.net/project/busbar/$version/busbar.zip"'
 reject update-hash-sourceforge-auto release-full "$sourceforge_update | del(.autoupdate.hash)" \
   "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
 reject update-hash-sourceforge-download-mode release-full "$sourceforge_update"' | .autoupdate.hash = {mode: "download"}' \
-  "autoupdate.hash automatically selects SourceForge SHA-1 hashing"
+  "$hash_mode_error"
 unapproved_update_host="url under autoupdate.architecture.64bit must use an approved Busbar download host"
 # A checksum URL suppresses automatic hashing; only the host allowlist still applies.
 reject_generic update-hash-sourceforge-checksum-override release-full \
-  "$sourceforge_update"' | .autoupdate.hash = {mode: "download", url: "$url.sha256"}' \
+  "$sourceforge_update"' | .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}' \
   "$unapproved_update_host" "automatically selects"
 reject_generic update-hash-sourceforge-nonproject-url release-full '
   .autoupdate.architecture["64bit"].url = "https://sourceforge.net/busbar/$version/busbar.zip" |
@@ -788,46 +793,46 @@ for host in GitHub FossHub; do
     FossHub) url='https://www.fosshub.com/Busbar.html?dwl=busbar-$version.zip#/busbar.zip' ;;
   esac
   host_update=".autoupdate.architecture[\"64bit\"].url = \"$url\""
-  reject "update-hash-$host-auto" release-full "$host_update" \
+  reject "update-hash-$host-auto" release-full "$host_update | del(.autoupdate.hash)" \
     "autoupdate.hash automatically selects $host hashing"
-  override='.autoupdate.hash.url = "$url.sha256"'
+  override='.autoupdate.hash.url = "$baseurl/SHA256SUMS"'
   case "$host" in
-    GitHub) accept_generic "update-hash-$host-download-override" release-full "$host_update | $override" ;;
-    FossHub) reject_generic "update-hash-$host-download-override" release-full "$host_update | $override" \
+    GitHub) accept_generic "update-hash-$host-extract-override" release-full "$host_update | $override" ;;
+    FossHub) reject_generic "update-hash-$host-extract-override" release-full "$host_update | $override" \
       "$unapproved_update_host" "automatically selects" ;;
   esac
 done
 accept update-urls-literal-dollar release-full '
   .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$/busbar-x86_64-pc-windows-msvc.zip" |
-  .autoupdate.hash.url = "$baseurl/SHA256SUMS$"
+  .autoupdate.hash.url = "https://getbusbar.com/download/busbar/v$version/$/SHA256SUMS"
 '
-accept update-hash-download-url release-full '
-  .autoupdate.architecture["64bit"] |= (.hash = {mode: "download", url: "$url.sha256"}) |
+accept update-hash-extract-url release-full '
+  .autoupdate.architecture["64bit"] |= (.hash = {mode: "extract", url: "$baseurl/SHA256SUMS"}) |
   del(.autoupdate.hash)
 '
 accept update-hash-root-url release-full '
   . + .architecture["64bit"] |
   .autoupdate.url = .autoupdate.architecture["64bit"].url |
   del(.architecture, .autoupdate.architecture) |
-  .autoupdate.hash.url = "$url.sha256"
+  .autoupdate.hash.url = "$baseurl/SHA256SUMS"
 '
 reject update-hash-http-template release-full '.autoupdate.hash.url = "http://getbusbar.com/$version/SHA256SUMS"' \
-  "autoupdate.hash.url must be an https:// URL after expansion"
+  "$hash_url_error"
 reject update-hash-unresolved-template release-full '.autoupdate.hash.url = "$baseurl/$unknown/SHA256SUMS"' \
-  "autoupdate.hash.url must be an https:// URL after expansion with no unresolved placeholders"
+  "$hash_url_error with no unresolved placeholders"
 reject update-hash-decoded-space release-full '
   .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar%20windows.zip" |
-  .autoupdate.hash.url = "$baseurl/$basenameNoExt.sha256"
-' "autoupdate.hash.url must be an https:// URL after expansion"
+  .autoupdate.hash.url = "$baseurl/$basenameNoExt/SHA256SUMS"
+' "$hash_url_error"
 reject update-hash-second-download release-full '
   .architecture["64bit"] |= (.url = [.url, "https://getbusbar.com/extra.zip"] | .hash = [.hash, .hash]) |
   .autoupdate.architecture["64bit"].url |= [., "https://getbusbar.com/$version/extra%20asset.zip"] |
-  .autoupdate.hash.url = "$baseurl/$basenameNoExt.sha256"
-' "autoupdate.hash.url must be an https:// URL after expansion"
+  .autoupdate.hash.url = "$baseurl/$basenameNoExt/SHA256SUMS"
+' "$hash_url_error"
 reject update-hash-current-version release-full '
   .version = "6.0.0" |
   .autoupdate.hash.url = "https://getbusbar.com:6553$majorVersion/SHA256SUMS"
-' "autoupdate.hash.url must be an https:// URL after expansion"
+' "$hash_url_error"
 github_update='.homepage = "https://github.com/busbar/busbar" | .checkver = "github" |
   .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/$match1/busbar.zip"'
 accept_generic github-update-match-one release-full "$github_update"

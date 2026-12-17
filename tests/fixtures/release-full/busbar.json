@@ -21,7 +21,7 @@
       }
     },
     "hash": {
-      "mode": "download"
+      "url": "https://getbusbar.com/download/busbar/v$version/SHA256SUMS"
     }
   }
 }

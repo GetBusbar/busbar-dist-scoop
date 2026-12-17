@@ -723,11 +723,11 @@ def check_update_hash($where):
   else
     # A checksum URL suppresses automatic host-based mode selection in Scoop.
     unknown_fields(["mode", "url"]; $where),
-    (if .mode != "download" then
-      "\($where).mode must be \"download\": only mode \"download\" guarantees SHA-256"
+    (if has("mode") and .mode != "extract" then
+      "\($where).mode must be \"extract\" (or omitted): mode \"download\" uses trust-on-first-use instead of SHA256SUMS"
     else empty end),
-    (if has("url") and (.url | is_nonempty_str | not) then
-      "\($where).url must be an https:// URL after expansion"
+    (if (has("url") | not) or (.url | is_nonempty_str | not) then
+      "\($where).url must be an https:// URL ending in /SHA256SUMS after expansion"
     else empty end)
   end;
 def update_samples($current):
@@ -804,17 +804,17 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
          expand_update_template($substitutions)
        else "" end) as $checksum |
        (if ($hash.url | is_nonempty_str) and
-           ($checksum | (is_https_url | not) or has_unresolved_placeholder) then
-         "\($where).url must be an https:// URL after expansion with no unresolved placeholders"
+           ($checksum | (is_https_url | not) or has_unresolved_placeholder or (test("/SHA256SUMS\\z") | not)) then
+         "\($where).url must be an https:// URL ending in /SHA256SUMS after expansion with no unresolved placeholders"
        else empty end),
        # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
        (if $download != null and $checksum == "" then
          if ($download | test("https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^/]+"; "i")) then
-           "\($where) automatically selects GitHub hashing; set mode \"download\" and a hash URL to guarantee SHA-256"
+           "\($where) automatically selects GitHub hashing; set a SHA256SUMS hash URL to guarantee SHA-256"
          elif ($download | test("(?:downloads\\.)?sourceforge.net/projects?/[^/]+/(?:files/)?"; "i")) then
            "\($where) automatically selects SourceForge SHA-1 hashing, but SHA-256 is required"
          elif ($download | test("fosshub.com/.*(?:/|\\?dwl=)"; "i")) then
-           "\($where) automatically selects FossHub hashing; set mode \"download\" and a hash URL to guarantee SHA-256"
+           "\($where) automatically selects FossHub hashing; set a SHA256SUMS hash URL to guarantee SHA-256"
          else empty end
        else empty end)]
    else [] end) | unique[];
