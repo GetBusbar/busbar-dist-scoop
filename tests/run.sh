@@ -973,6 +973,11 @@ policy_job() {
   { printf '\naudit-example:\n'; cat; } >> "$work/$1.yml" || exit 1
   expect_policy_fail "$work/$1.yml" "$2"
 }
+policy_default() {
+  cat "$ci/allowed-tags.yml" > "$work/$1.yml" || exit 1
+  { printf '\ndefault:\n'; cat; } >> "$work/$1.yml" || exit 1
+  expect_policy_fail "$work/$1.yml" "$2"
+}
 
 cat "$ci/allowed-tags.yml" > "$work/quoted-flow-value.yml" || exit 1
 cat "$ci/allowed-tags.yml" > "$work/policy-key-job-names.yml" || exit 1
@@ -1137,6 +1142,15 @@ policy_job retry-null-block-item "retry.when allows only runner_system_failure a
     when:
       - scheduler_failure
       -
+EOF_YAML
+policy_default default-retired-tag "retired protected runner tag" <<'EOF_YAML'
+  tags: [nix-protected]
+EOF_YAML
+policy_default default-retry-when "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
+  retry: { max: 2, when: [script_failure] }
+EOF_YAML
+policy_default default-short-timeout "timeout must be written in hours and be at least 3h" <<'EOF_YAML'
+  timeout: 1h
 EOF_YAML
 policy_job retry-multiline-flow "retry.when allows only runner_system_failure and scheduler_failure" <<'EOF_YAML'
   timeout: 3h
