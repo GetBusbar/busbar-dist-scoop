@@ -806,8 +806,11 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
        (if ($hash.url | is_nonempty_str) and
            ($checksum | (is_https_url | not) or has_unresolved_placeholder or (test("/SHA256SUMS\\z") | not)) then
          "\($where).url must be an https:// URL ending in /SHA256SUMS after expansion with no unresolved placeholders"
+       elif ($hash.url | is_nonempty_str) and ($checksum | is_approved_busbar_download_url | not) then
+         "\($where).url must use an approved Busbar download host (getbusbar.com or github.com/GetBusbar): \($checksum | display)"
        else empty end),
-       # Scoop's automatic host rules run after mode selection when the checksum URL is empty.
+       # Scoop's automatic host rules run after mode selection when the checksum URL is empty;
+       # any download without a SHA256SUMS URL would fall back to TOFU hashing.
        (if $download != null and $checksum == "" then
          if ($download | test("https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^/]+"; "i")) then
            "\($where) automatically selects GitHub hashing; set a SHA256SUMS hash URL to guarantee SHA-256"
@@ -815,7 +818,9 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
            "\($where) automatically selects SourceForge SHA-1 hashing, but SHA-256 is required"
          elif ($download | test("fosshub.com/.*(?:/|\\?dwl=)"; "i")) then
            "\($where) automatically selects FossHub hashing; set a SHA256SUMS hash URL to guarantee SHA-256"
-         else empty end
+         else
+           "\($where) requires a SHA256SUMS hash URL"
+         end
        else empty end)]
    else [] end) | unique[];
 def check_update_capture_references($captures; $where):

@@ -636,11 +636,12 @@ reject jsonpath-unclosed-quote release-full '.checkver.jp = "$[\u0027version]"' 
 
 accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
 reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
-accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]'
+accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"] | .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}'
 capture_downloads='
   .checkver = "v([0-9.]+)-(?<asset>[a-z]+)-(?<docs>[a-z]+)" |
   .url = [.url, "https://getbusbar.com/docs.zip"] | .hash = [.hash, .hash] |
-  .autoupdate.url = ["https://getbusbar.com/$version/$matchAsset.zip", "https://getbusbar.com/$version/$matchDocs.zip"]
+  .autoupdate.url = ["https://getbusbar.com/$version/$matchAsset.zip", "https://getbusbar.com/$version/$matchDocs.zip"] |
+  .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}
 '
 accept_generic distinct-autoupdate-captures toplevel "$capture_downloads"
 reject duplicate-autoupdate-capture toplevel "$capture_downloads | .autoupdate.url[1] = .autoupdate.url[0]" \
@@ -677,10 +678,10 @@ reject root-autoupdate-bin-mismatch toplevel '.autoupdate.url = "https://getbusb
 reject arch-autoupdate-bin-mismatch release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
 reject inherited-autoupdate-bin-mismatch toplevel '.architecture = {"64bit":{"bin":"busbar.exe"}} | del(.bin) | .autoupdate.url = "https://getbusbar.com/$version/busbar-cli.exe"' "bin target does not match a download destination filename under autoupdate.architecture.64bit"
 reject autoupdate-major-rollover toplevel '.bin = "busbar-1.exe" | .autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe"' "bin target does not match a download destination filename under autoupdate"
-accept autoupdate-major-directory toplevel '.autoupdate.url = "https://getbusbar.com/v$majorVersion/$version/busbar.exe"'
-accept autoupdate-version-suffix toplevel '.autoupdate.url = "https://getbusbar.com/$versionwin/busbar.exe"'
+accept autoupdate-major-directory toplevel '.autoupdate.url = "https://getbusbar.com/v$majorVersion/$version/busbar.exe" | .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}'
+accept autoupdate-version-suffix toplevel '.autoupdate.url = "https://getbusbar.com/$versionwin/busbar.exe" | .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}'
 reject autoupdate-build-filename toplevel '.autoupdate.url = "https://getbusbar.com/$version/setup.exe#/busbar$buildVersion.exe"' "direct download destination filename under autoupdate must be invariant"
-accept autoupdate-fixed-rename toplevel '.autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe#/busbar.exe"'
+accept autoupdate-fixed-rename toplevel '.autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe#/busbar.exe" | .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}'
 reject autoupdate-drops-mixed-direct-bin toplevel '
   .url = [.url, "https://getbusbar.com/1.6.0/busbar.exe"] | .hash = [.hash, .hash] |
   .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]
@@ -704,7 +705,8 @@ reject autoupdate-capture-tail-collision toplevel '
 ' 'checkver capture collides with built-in autoupdate substitution $matchTAIL'
 accept_generic autoupdate-named-match toplevel '
   .checkver = "v([0-9.]+)-(?<build>[0-9]+)-(?<bUiLd_ID>[0-9]+)" |
-  .autoupdate.url = "https://getbusbar.com/$matchHeadwin/$matchTailwin/$match1win/$matchBuildwin/$matchBuild_ID/$version/busbar.exe"
+  .autoupdate.url = "https://getbusbar.com/$matchHeadwin/$matchTailwin/$match1win/$matchBuildwin/$matchBuild_ID/$version/busbar.exe" |
+  .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}
 '
 reject autoupdate-named-match-case toplevel '
   .checkver = "v([0-9.]+)-(?<build>[0-9]+)" |
@@ -715,7 +717,8 @@ reject autoupdate-version-case toplevel '
 ' 'url under autoupdate must contain the $version placeholder'
 accept_generic autoupdate-quoted-named-match toplevel '
   .checkver = {url: "https://getbusbar.com/latest.json", re: "v([0-9.]+)-(?\u0027Build\u0027[0-9]+)"} |
-  .autoupdate.url = "https://getbusbar.com/$matchBuild/$version/busbar.exe"
+  .autoupdate.url = "https://getbusbar.com/$matchBuild/$version/busbar.exe" |
+  .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}
 '
 reject autoupdate-missing-numbered-match toplevel '
   .checkver = {url: "https://getbusbar.com/latest.json", re: "v([0-9.]+)", regex: "([0-9.]+)-([0-9]+)"} |
@@ -882,6 +885,9 @@ reject invalid-update-url release-full '.autoupdate.architecture["64bit"].url |=
 
 reject reserved-alias toplevel '.bin = [["busbar.exe", "cOn"], ["busbar.exe", "Lpt9.txt"]]' "reserved Windows device name in bin alias:"
 expect_fail reserved-alias 'reserved Windows device name in bin alias: "Lpt9.txt"' "$work"
+expect_fail reserved-alias 'reserved Windows device name in bin alias: "cOn"' "$work"
+reject missing-update-hash-getbusbar release-full 'del(.autoupdate.hash)' "autoupdate.hash requires a SHA256SUMS hash URL"
+reject off-host-update-hash-url release-full '.autoupdate.hash.url = "https://attacker.example/v$version/SHA256SUMS"' "autoupdate.hash.url must use an approved Busbar download host"
 reject reserved-shim toplevel '.bin = "bin/COM1.busbar.exe"' "reserved Windows device name in bin:"
 reject reserved-bin-directory toplevel '.bin = "CON/busbar.exe"' "reserved Windows device name in bin:"
 reject reserved-extract-directory toplevel '.extract_dir = "NUL"' "unsafe path in extract_dir"

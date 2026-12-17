@@ -11,11 +11,13 @@ case "$(uname -sm)" in
   *) echo "mirror: unsupported host $(uname -sm)" >&2; exit 1 ;;
 esac
 
+work=
+cleanup() { if [ -n "$work" ]; then rm -rf "$work"; fi; }
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 work=$(mktemp -d "${TMPDIR:-/tmp}/busbar-mirror-XXXXXX")
 chmod 700 "$work"
 hdr="$work/job-token.h"
-cleanup() { rm -rf "$work"; }
-trap cleanup EXIT INT TERM
 
 if [ -n "${CI_COMMIT_BRANCH:-}" ] && [ -n "${CI_COMMIT_SHA:-}" ]; then
   expected_ref="refs/heads/$CI_COMMIT_BRANCH"
@@ -36,9 +38,15 @@ fi
 bin="busbar-release-$target"
 url="$CI_API_V4_URL/projects/29/packages/generic/busbar-release-tools/$REV/$bin"
 
+MAX_BYTES=104857600
 echo "mirror: fetching $bin @ $REV"
-curl -fsS -m 300 --proto =https --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 600 \
-  -H @"$hdr" -o "$work/$bin" "$url"
+(curl -fsS -m 300 --proto =https --max-filesize "$MAX_BYTES" \
+  --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 600 \
+  -H @"$hdr" "$url" && : > "$work/download.ok") | head -c "$((MAX_BYTES + 1))" > "$work/$bin"
+if ! bytes=$(wc -c < "$work/$bin") || ! [ "$bytes" -le "$MAX_BYTES" ] || [ ! -f "$work/download.ok" ]; then
+  echo "mirror: download failed or exceeded $MAX_BYTES bytes" >&2
+  exit 1
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
   printf '%s  %s\n' "$sum" "$work/$bin" | sha256sum -c -
