@@ -14,6 +14,8 @@ This is the Scoop bucket for [Busbar](https://github.com/GetBusbar/busbar), a si
 
 ## Install
 
+> **Available from Busbar 1.6.0:** `bucket/busbar.json` is generated and published when Busbar 1.6.0 ships via `busbar-release publish latest`. Until that release publishes, `scoop install busbar` will report no manifest in the bucket; download the Windows release archive directly from the [releases page](https://github.com/GetBusbar/busbar/releases).
+
 ```powershell
 scoop bucket add busbar https://github.com/GetBusbar/busbar-dist-scoop
 scoop install busbar
@@ -38,9 +40,9 @@ The manifest's `hash` is the SHA-256 of the ZIP, taken from that same `SHA256SUM
 
 ### Publishing guarantees
 
-Every manifest update to `bucket/busbar.json` meets these conditions before it is published:
+Every manifest update to `bucket/busbar.json` meets these conditions in `busbar-release publish latest` before it is published to this bucket (this repository's own CI lints the manifest JSON structure and hash policy rather than running `cosign`):
 
-- The cosign signature on the release's `SHA256SUMS` is checked before the manifest is published.
+- The cosign signature on the release's `SHA256SUMS` is checked by `busbar-release` before the manifest is generated and pushed.
 - The manifest `hash` comes from the `SHA256SUMS` entry that matches the exact asset name of the Windows ZIP.
 
 ## Upgrading
