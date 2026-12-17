@@ -264,8 +264,15 @@ cat > "$work/snapshot-bin/wc" <<'EOF_WC'
 command -p wc "$@" && printf 'invalid JSON\n' > "$MANIFEST_TO_REPLACE"
 EOF_WC
 chmod +x "$work/snapshot-bin/wc" || exit 1
-PATH="$work/snapshot-bin:$PATH" MANIFEST_TO_REPLACE="$work/snapshot-manifest/busbar.json" \
+if ! (
+  PATH="$work/snapshot-bin:$PATH"
+  MANIFEST_TO_REPLACE="$work/snapshot-manifest/busbar.json"
+  export PATH MANIFEST_TO_REPLACE
   expect_pass snapshot-manifest "$work"
+  exit "$fail"
+); then
+  fail=1
+fi
 if [ "$(cat "$work/snapshot-manifest/busbar.json")" != "invalid JSON" ]; then
   echo "FAIL: snapshot mock must replace the original manifest"
   fail=1
@@ -412,7 +419,7 @@ reject update-hash-hook release-full '.autoupdate.hash.script = "Write-Host test
 reject update-arch-hash-hook release-full '.autoupdate.architecture["64bit"].hash = {"script":"Write-Host test"}' 'unknown field under autoupdate.architecture.64bit.hash: "script"'
 
 accept checkver-github toplevel '.checkver = "github" | .homepage = "https://github.com/GetBusbar/busbar"'
-accept checkver-www-github toplevel '.checkver = "github" | .homepage = "https://www.github.com/GetBusbar/busbar"'
+reject checkver-www-github toplevel '.checkver = "github" | .homepage = "https://www.github.com/GetBusbar/busbar"' "checkver github shorthand requires a GitHub repository homepage"
 reject checkver-non-github toplevel '.checkver = "github"' "checkver github shorthand requires a GitHub repository homepage"
 accept checkver-regex toplevel '.checkver = "version ([0-9.]+)"'
 accept checkver-named-capture toplevel '.checkver = "(?<version>[0-9.]+)"'
@@ -432,6 +439,18 @@ reject unexpanded-placeholder-url release-full '.architecture["64bit"].url = .au
 reject unapproved-download-host toplevel '.url = "https://127.0.0.1/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
 reject url-dotdot-host-bypass toplevel '.url = "https://github.com/GetBusbar/../attacker/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
 reject url-pct-dotdot-host-bypass toplevel '.url = "https://github.com/GetBusbar/%2e%2e/attacker/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-github-archive-bypass toplevel '.url = "https://github.com/GetBusbar/busbar/archive/deadbeef.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-github-pull-bypass toplevel '.url = "https://github.com/GetBusbar/busbar/archive/refs/pull/1/head.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-github-files-bypass toplevel '.url = "https://github.com/GetBusbar/busbar/files/12345/busbar.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-host-lookalike-suffix toplevel '.url = "https://getbusbar.com.evil.example/download/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-host-lookalike-prefix toplevel '.url = "https://evilgetbusbar.com/download/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-host-lookalike-org toplevel '.url = "https://github.com/GetBusbar-evil/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject url-host-lookalike-userinfo toplevel '.url = "https://getbusbar.com@evil.example/download/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must be an https:// URL"
+reject url-query-wrong-filename toplevel '.url = "https://getbusbar.com/download/busbar.exe?v=1.6.0" | .bin = "busbar.exe"' "bin target"
+accept url-query-file-param toplevel '.url = "https://getbusbar.com/dl?file=busbar.exe" | .bin = "busbar.exe"'
+reject notes-ansi-escape toplevel '.notes = "\u001b[2Jspoof"' "notes contains disallowed control characters"
+reject description-ansi-escape toplevel '.description = "Busbar \u001b[31mred"' "description contains disallowed control characters"
+reject autoupdate-empty-url-clean-diag release-full '.autoupdate.architecture["64bit"].url = "" | .autoupdate.architecture["64bit"].hash = {"url":"https://getbusbar.com/$version/SHA256SUMS","mode":"download"}' "url under autoupdate.architecture.64bit must be an https:// URL"
 reject autoupdate-unapproved-host release-full '.autoupdate.architecture["64bit"].url = "https://evil.example/v$version/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must use an approved Busbar download host"
 # The host allowlist covers every bucket manifest, not only busbar.json.
 reject_generic generic-unapproved-download-host toplevel '.url = "https://attacker.example/busbar-cli-1.6.0-x86_64-pc-windows-msvc.zip" | .bin = "busbar-cli.exe"' "url (top level, no architecture block) must use an approved Busbar download host"
@@ -1820,8 +1839,11 @@ reject github-repo-jsonpath release-full '
   .checkver = {github: "https://github.com/GetBusbar/busbar", jsonpath: "$.tag_name"}
 ' "checkver.github with jsonpath or jp requires an https://api.github.com/repos/... URL"
 accept github-api-jsonpath release-full '
-  .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar/releases/latest", jsonpath: "$.tag_name"}
+  .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar", jsonpath: "$.tag_name"}
 '
+reject github-api-extra-path release-full '
+  .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar/releases/latest", jsonpath: "$.tag_name"}
+' "checkver.github must be a GitHub repository or repository API URL"
 
 expect_lint_output 1 "FAIL: bucket directory argument must not be empty" sh "$lint" --require-manifests ""
 expect_lint_output 1 "FAIL: REQUIRE_MANIFESTS must be 0 or 1" env REQUIRE_MANIFESTS=2 sh "$lint" "$valid"

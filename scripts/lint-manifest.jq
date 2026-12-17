@@ -44,7 +44,9 @@ def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
 def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
 def download_filename:
-  split("/") | last | (split("?")[0] // "") | ascii_downcase;
+  split("/") | last |
+  (([capture(".*[?=]+(?<n>[\\w._-]+)\\z") | .n | ascii_downcase | select(contains(".") or reserved_device)][0])
+   // ((split("?")[0] // "") | ascii_downcase));
 def download_urls: if type == "array" then .[] else . end;
 def extractable_filename:
   (test("\\.exe\\z") | not) and
@@ -174,7 +176,7 @@ def check_url($val; $where):
         if length != (unique | length) then "duplicate download destination filename\($where)" else empty end),
       ([$val[] | select(is_https_url) | legacy_cache_key] |
         if length != (unique | length) then "duplicate Scoop legacy cache key\($where)" else empty end),
-      (if all($val[]; (is_https_url | not) or ((legacy_cache_key | length) <= 255)) then
+      (if all($val[]; (is_https_url | not) or (length <= 2048 and (legacy_cache_key | length) <= 255)) then
          check_fresh_cache_keys($val; $where)
        else empty end),
       ($val[] | check_download_url($where))
@@ -268,7 +270,7 @@ def is_non_windows_download:
     test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z")
   );
 def is_approved_busbar_download_url:
-  test("\\Ahttps://(?:getbusbar\\.com(?::[0-9]+)?/|github\\.com/GetBusbar/)"; "i") and
+  test("\\Ahttps://(?:getbusbar\\.com(?::[0-9]+)?/|github\\.com/GetBusbar/[A-Za-z0-9._-]+/releases/download/[^/?#]+/[^/?#]+(?:[?#].*)?\\z)"; "i") and
   ((split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; ""; "i") | split("/")) |
     all(test("\\A(?:\\.|%2e){1,2}\\z"; "i") | not));
 def is_wrong_arch_download($where):
@@ -634,25 +636,31 @@ def check_replace_references($pattern; $replacement):
 def capture_word: "[A-Za-z][A-Za-z0-9]*";
 def check_checkver_capture_names:
   [regex_captures[] | .name | strings] | unique as $names |
-  "[^\\x00-\\x7f]" as $non_ascii |
-  ($names | group_by(ascii_downcase)[] | select(length > 1) |
-    "checkver capture names collide case-insensitively: \(map(display) | join(", "))"
-  ),
-  # jq's ASCII folding does not cover Unicode capture names.
-  ($names[] | select(test($non_ascii)) as $name |
-    ($name | gsub("(?<meta>[][\\\\.^$*+?(){}|])"; "\\" + .meta)) as $literal |
-    $names[] | select(length == ($name | length) and ascii_downcase != ($name | ascii_downcase)) |
-    select(. > $name or (test($non_ascii) | not)) |
-    select(test("\\A\($literal)\\z"; "i")) |
-    "checkver capture names collide case-insensitively: \($name | display), \(display)"
-  ),
-  ($names[] | select(any(scan(capture_word);
-    startswith("i") or (. != ascii_upcase and (.[1:] | contains("I"))))) |
-    "checkver capture name is locale-sensitive under Turkish title casing: \(display)");
+  if ($names | length) > 64 then
+    "checkver regex defines too many named captures (maximum 64)"
+  else
+    "[^\\x00-\\x7f]" as $non_ascii |
+    ($names | group_by(ascii_downcase)[] | select(length > 1) |
+      "checkver capture names collide case-insensitively: \(map(display) | join(", "))"
+    ),
+    # jq's ASCII folding does not cover Unicode capture names.
+    ($names[] | select(test($non_ascii)) as $name |
+      ($name | gsub("(?<meta>[][\\\\.^$*+?(){}|])"; "\\" + .meta)) as $literal |
+      $names[] | select(length == ($name | length) and ascii_downcase != ($name | ascii_downcase)) |
+      select(. > $name or (test($non_ascii) | not)) |
+      select(test("\\A\($literal)\\z"; "i")) |
+      "checkver capture names collide case-insensitively: \($name | display), \(display)"
+    ),
+    ($names[] | select(any(scan(capture_word);
+      startswith("i") or (. != ascii_upcase and (.[1:] | contains("I"))))) |
+      "checkver capture name is locale-sensitive under Turkish title casing: \(display)")
+  end;
 def github_repo_url:
   type == "string" and test("\\Ahttps://(www\\.)?github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z"; "i");
+def github_shorthand_repo_url:
+  type == "string" and test("\\Ahttps://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z");
 def github_api_url:
-  is_https_url and test("\\Ahttps://api\\.github\\.com/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/.+\\z"; "i");
+  is_https_url and test("\\Ahttps://api\\.github\\.com/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z"; "i");
 def github_checkver_regex: "(?:v|V)?([0-9.-]+)";
 def check_checkver:
   if has("checkver") then
@@ -699,7 +707,7 @@ def check_checkver:
       else empty end)
     elif type == "string" then
       if . == "github" then
-        if ($homepage | github_repo_url) then empty
+        if ($homepage | github_shorthand_repo_url) then empty
         else "checkver github shorthand requires a GitHub repository homepage" end
       elif (is_regex | not) then
         "checkver string must be a non-empty regex or github shorthand"
@@ -765,14 +773,14 @@ def decode_hash_basename:
   gsub("\\+"; " ") | decode_percent;
 def hash_url_substitutions:
   . as $url |
-  (split("#")[0]) as $origin |
-  ($origin | sub("/+\\z"; "") | split("/") | last) as $leaf |
+  (split("#")[0] // "") as $origin |
+  (($origin | sub("/+\\z"; "") | split("/") | last) // "") as $leaf |
   ([$leaf | capture(".*[?=]+(?<name>[\\w._-]+)") | .name][0] // $leaf) |
   (if (contains(".") | not) or test("\\A[v.0-9]+\\z"; "i") then
-    $origin | split("?")[0] | sub("/+\\z"; "") | split("/") | last
+    ($origin | (split("?")[0] // "") | sub("/+\\z"; "") | split("/") | last) // ""
    else . end) |
   (if (contains(".") | not) and ($origin != $url) then
-    $url | split("#")[1] | gsub("\\A/+|/+\\z"; "")
+    $url | (split("#")[1] // "") | gsub("\\A/+|/+\\z"; "")
    else . end | decode_hash_basename) as $basename |
   {
     url: $origin,
@@ -1017,11 +1025,12 @@ def decode_unreserved:
     else $u end);
 
 def canonical_download_url:
-  split("#")[0] |
+  (split("#")[0] // "") as $u |
+  $u |
   (try (capture("\\A(?<scheme>[Hh][Tt][Tt][Pp][Ss])://(?<host>[^/:?]+)(?::(?<port>[0-9]+))?(?<rest>.*)\\z") |
     (.port | if . == null then null else sub("\\A0+"; "") | if . == "" then "0" else . end end) as $port |
-    "\(.scheme | ascii_downcase)://\(.host | ascii_downcase)\(if $port == null or $port == "443" then "" else ":" + $port end)\(.rest | split("?") | (.[0] | decode_unreserved) + (if length > 1 then "?" + (.[1:] | join("?")) else "" end))")
-   catch .);
+    "\(.scheme | ascii_downcase)://\(.host | ascii_downcase)\(if $port == null or $port == "443" then "" else ":" + $port end)\(.rest | split("?") | ((.[0] // "") | decode_unreserved) + (if length > 1 then "?" + (.[1:] | join("?")) else "" end))")
+   catch $u);
 
 def check_conflicting_url_hashes:
   . as $root |
@@ -1040,6 +1049,9 @@ def check_conflicting_url_hashes:
   ] | group_by(.url)[] | select(([.[].hash] | unique | length) > 1) |
     "conflicting sha256 hashes for download url: \(.[0].url | display)";
 
+def has_terminal_controls:
+  test("[\\x00-\\x08\\x0b-\\x1f\\x7f\u0080-\u009f\u2028\u2029]");
+
 def check_manifest:
   unknown_fields(["version", "description", "homepage", "license", "url", "hash", "bin",
                   "extract_dir", "architecture", "checkver", "autoupdate", "notes"]; "manifest"),
@@ -1048,6 +1060,7 @@ def check_manifest:
    else empty end),
   (if .description == null or .description == "" then "missing description"
    elif (.description | is_nonempty_str | not) then "description must be a non-empty string"
+   elif (.description | has_terminal_controls) then "description contains disallowed control characters"
    else empty end),
   (if .homepage == null or .homepage == "" then "missing homepage"
    elif (.homepage | is_https_url | not) then "homepage must be an https:// URL: \(.homepage | display)"
@@ -1056,8 +1069,10 @@ def check_manifest:
   check_extract_field(.; "extract_dir"; ""; "\\A[A-Za-z0-9._-]+\\z"),
   (if has("notes") then
     .notes |
-    if type == "string" then empty
-    elif type == "array" and all(.[]; type == "string") then empty
+    if type == "string" then
+      if has_terminal_controls then "notes contains disallowed control characters" else empty end
+    elif type == "array" and all(.[]; type == "string") then
+      if any(.[]; has_terminal_controls) then "notes contains disallowed control characters" else empty end
     else "notes must be a string or array of strings" end
   else empty end),
   check_checkver,
