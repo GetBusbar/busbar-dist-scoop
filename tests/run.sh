@@ -959,7 +959,7 @@ reject duplicate-fresh-cache-key-with-rename toplevel '
 ' "duplicate Scoop fresh cache key"
 accept distinct-fresh-cache-extensions toplevel '.url = ["https://getbusbar.com/bundle#1.zip", "https://getbusbar.com/bundle#2.txt"] | .hash = [.hash, .hash]'
 
-fixture many-errors toplevel '.url = [range(0; 60) | ("http://bad\n" + tostring + ("x" * 1000))]'
+fixture many-errors toplevel '.extract_dir = [range(0; 60) | ("bad\n" + tostring + ("x" * 1000))]'
 expect_fail many-errors "... (11 additional errors omitted)" "$work"
 if printf '%s\n' "$out" | PREFIX="$work/many-errors/busbar.json: " awk '
   index($0, ENVIRON["PREFIX"]) == 1 {
@@ -973,6 +973,49 @@ else
   echo "FAIL: manifest diagnostics must be bounded"
   fail=1
 fi
+
+# Audit regression checks: custom captures in hash.url, $matchHead_win, C1 URL controls,
+# URL array/length bounds, and empty/fragment-only URL diagnostics.
+reject update-hash-custom-capture-root release-full '
+  .checkver.regex = "(?<channel>stable)/v([0-9.]+)" |
+  .autoupdate.hash.url = "https://getbusbar.com/releases/$matchChannel/$version/SHA256SUMS"
+' "autoupdate.hash.url must not depend on custom checkver captures"
+reject update-hash-custom-capture-arch release-full '
+  .checkver.regex = "(?<channel>stable)/v([0-9.]+)" |
+  del(.autoupdate.hash) |
+  .autoupdate.architecture["64bit"].hash = {url: "https://getbusbar.com/releases/$matchChannel/$version/SHA256SUMS"}
+' "autoupdate.architecture.64bit.hash.url must not depend on custom checkver captures"
+accept busbar-matchhead-suffix-url release-full '
+  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$matchHead_win/busbar-x86_64-pc-windows-msvc.zip"
+'
+accept busbar-matchhead-suffix-extract release-full '
+  .extract_dir = "busbar-1.6.0" |
+  .autoupdate.extract_dir = "busbar-$matchHead_win"
+'
+reject homepage-c1-control toplevel '.homepage = "https://getbusbar.com/\u009b2J"' "homepage must be an https:// URL"
+reject license-url-c1-control toplevel '.license = {identifier: "MIT", url: "https://getbusbar.com/\u009b2J"}' "license.url must be an https:// URL"
+reject homepage-unicode-separator toplevel '.homepage = "https://getbusbar.com/\u2028path"' "homepage must be an https:// URL"
+reject license-url-unicode-separator toplevel '.license = {identifier: "MIT", url: "https://getbusbar.com/\u2029path"}' "license.url must be an https:// URL"
+reject url-array-too-many toplevel '
+  .hash as $h |
+  .url = [range(0; 17) | "https://getbusbar.com/file-\(.).zip"] |
+  .hash = [range(0; 17) | $h]
+' "url (top level, no architecture block) must not contain more than 16 entries"
+reject autoupdate-url-array-too-many release-full '
+  .autoupdate.architecture["64bit"].url = [range(0; 17) | "https://getbusbar.com/$version/file-\(.).zip"]
+' "url under autoupdate.architecture.64bit must not contain more than 16 entries"
+reject overlong-dense-url toplevel '
+  .url = "https://getbusbar.com/" + ("a/" * 1500) + "busbar.zip"
+' "url (top level, no architecture block) exceeds maximum length of 2048 characters"
+reject overlong-dense-update-url release-full '
+  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/" + ("a/" * 1500) + "busbar.zip"
+' "url under autoupdate.architecture.64bit exceeds maximum length of 2048 characters"
+reject overlong-update-hash-url release-full '
+  .autoupdate.hash.url = "https://getbusbar.com/$version/" + ("a/" * 1500) + "SHA256SUMS"
+' "autoupdate.hash.url exceeds maximum length of 2048 characters"
+reject release-empty-arch-url-string release-full '.architecture["64bit"].url = ""' "missing url under architecture.64bit"
+reject release-empty-arch-url-array release-full '.architecture["64bit"].url = [""]' "url under architecture.64bit must be an https:// URL"
+reject update-hash-fragment-only release-full '.autoupdate.hash.url = "#/SHA256SUMS"' "autoupdate.hash.url must be an https:// URL ending in /SHA256SUMS after expansion"
 
 policy="$root/scripts/check-ci-policy.sh"
 ci="$root/tests/fixtures/ci"
@@ -1520,6 +1563,16 @@ for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml"; do
   awk '!/^[[:space:]]*- if: .\$CI_PIPELINE_SOURCE == "web".$/' "$config" > "$without_web" || exit 1
   expect_policy_fail "$without_web" "workflow.rules must contain the complete ordered routing rules"
 done
+policy_job rule-block-scalar-suffix "BUSBAR_POOL_SUFFIX is retired and forbidden" <<'EOF_YAML'
+  timeout: 3h
+  tags: [nix]
+  rules:
+    - if: >-
+        $CI_PIPELINE_SOURCE == "push"
+      variables:
+        BUSBAR_POOL_SUFFIX: "-protected"
+  script: echo ok
+EOF_YAML
 
 # Exercise the streaming ceiling and curl status without contacting the release host.
 mkdir "$work/download" "$work/mock-bin" || exit 1
@@ -1729,7 +1782,8 @@ mkdir "$work/mirror-bin" "$work/mirror-tmp" || exit 1
 ln -s "$work/mock-bin/uname" "$work/mirror-bin/uname" || exit 1
 cat > "$work/mirror-bin/git" <<'EOF_GIT'
 #!/bin/sh
-[ "$*" = 'ls-remote --exit-code --heads origin refs/heads/dev' ] || exit 2
+: > "$MIRROR_STATE/git-called"
+[ "$*" = "ls-remote --exit-code --heads origin refs/heads/${MIRROR_BRANCH:-dev}" ] || exit 2
 cat "$MIRROR_STATE/ls-remote"
 EOF_GIT
 cat > "$work/mirror-bin/curl" <<'EOF_MIRROR_CURL'
@@ -1760,6 +1814,7 @@ case "$MIRROR_CASE" in
   oversized) head -c 104861696 /dev/zero ;;
   interrupted) printf '%s' partial; exit 56 ;;
   retry) if [ "$calls" -eq 1 ]; then printf '%s' partial; exit 56; fi; cat "$MIRROR_BINARY" ;;
+  stall) : > "$MIRROR_STATE/ready"; sleep 10; exit 56 ;;
   *) cat "$MIRROR_BINARY" ;;
 esac
 EOF_MIRROR_CURL
@@ -1781,16 +1836,25 @@ EOF_MIRROR_BINARY
 chmod +x "$work/mirror-bin/git" "$work/mirror-bin/curl" "$work/mirror-bin/sha256sum" || exit 1
 mirror_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 mirror_decoy=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-# run_mirror CASE COMMIT_SHA [heads|decoy-only]: a decoy ref ending in refs/heads/dev always sorts first.
+# run_mirror CASE COMMIT_SHA [heads|decoy-only] [BRANCH]: a decoy ref ending in refs/heads/<branch> always sorts first.
 run_mirror() {
+  branch=${4-dev}
   rm -rf "$work/mirror-state" && mkdir "$work/mirror-state" || exit 1
-  printf '%s\t%s\n' "$mirror_decoy" refs/heads/x/refs/heads/dev > "$work/mirror-state/ls-remote" || exit 1
-  if [ "${3:-heads}" = heads ]; then
-    printf '%s\t%s\n' "$mirror_head" refs/heads/dev >> "$work/mirror-state/ls-remote" || exit 1
+  if [ -n "$branch" ]; then
+    printf '%s\t%s\n' "$mirror_decoy" "refs/heads/x/refs/heads/$branch" > "$work/mirror-state/ls-remote" || exit 1
+    if [ "${3:-heads}" = heads ]; then
+      printf '%s\t%s\n' "$mirror_head" "refs/heads/$branch" >> "$work/mirror-state/ls-remote" || exit 1
+    fi
+    out=$(PATH="$work/mirror-bin:$PATH" TMPDIR="$work/mirror-tmp" MIRROR_STATE="$work/mirror-state" \
+      MIRROR_CASE="$1" MIRROR_BINARY="$work/mirror-binary" MIRROR_BRANCH="$branch" \
+      CI_COMMIT_BRANCH="$branch" CI_COMMIT_SHA="$2" \
+      CI_JOB_TOKEN=test-token CI_API_V4_URL=https://gitlab.example/api/v4 sh "$root/scripts/mirror.sh" 2>&1)
+  else
+    out=$(PATH="$work/mirror-bin:$PATH" TMPDIR="$work/mirror-tmp" MIRROR_STATE="$work/mirror-state" \
+      MIRROR_CASE="$1" MIRROR_BINARY="$work/mirror-binary" \
+      CI_COMMIT_SHA="$2" CI_COMMIT_TAG=v1.6.0 \
+      CI_JOB_TOKEN=test-token CI_API_V4_URL=https://gitlab.example/api/v4 env -u CI_COMMIT_BRANCH sh "$root/scripts/mirror.sh" 2>&1)
   fi
-  out=$(PATH="$work/mirror-bin:$PATH" TMPDIR="$work/mirror-tmp" MIRROR_STATE="$work/mirror-state" \
-    MIRROR_CASE="$1" MIRROR_BINARY="$work/mirror-binary" CI_COMMIT_BRANCH=dev CI_COMMIT_SHA="$2" \
-    CI_JOB_TOKEN=test-token CI_API_V4_URL=https://gitlab.example/api/v4 sh "$root/scripts/mirror.sh" 2>&1)
   mirror_status=$?
   for leftover in "$work/mirror-tmp"/busbar-mirror-*; do
     if [ -e "$leftover" ]; then
@@ -1818,6 +1882,22 @@ for mirror_case in complete retry; do
 done
 if [ "$(mirror_curl_calls)" -ne 2 ]; then
   echo "FAIL: mirror must retry a partial transfer once, got $(mirror_curl_calls) attempts"
+  fail=1
+fi
+for branch in qa main; do
+  run_mirror complete "$mirror_head" heads "$branch"
+  if [ "$mirror_status" -eq 0 ] && [ -f "$work/mirror-state/git-called" ] && [ -f "$work/mirror-state/mirrored" ]; then
+    echo "ok: mirror queries refs/heads/$branch and mirrors"
+  else
+    echo "FAIL: mirror must query refs/heads/$branch and mirror: $out"
+    fail=1
+  fi
+done
+run_mirror complete "$mirror_head" heads ""
+if [ "$mirror_status" -eq 0 ] && [ ! -e "$work/mirror-state/git-called" ] && [ -f "$work/mirror-state/mirrored" ]; then
+  echo "ok: mirror runs for release tags with CI_COMMIT_BRANCH unset without calling git"
+else
+  echo "FAIL: mirror must run for release tags without CI_COMMIT_BRANCH or git: $out"
   fail=1
 fi
 for mirror_case in interrupted oversized bad-checksum; do
@@ -1853,6 +1933,40 @@ if [ "$mirror_status" -eq 0 ] || [ "$(mirror_curl_calls)" -ne 0 ] ||
   fail=1
 else
   echo "ok: mirror refuses a suffix-matching decoy ref"
+fi
+rm -rf "$work/mirror-state" && mkdir "$work/mirror-state" || exit 1
+if ! PATH="$work/mirror-bin:$PATH" TMPDIR="$work/mirror-tmp" MIRROR_STATE="$work/mirror-state" \
+    MIRROR_CASE=stall MIRROR_BINARY="$work/mirror-binary" \
+    CI_COMMIT_SHA="$mirror_head" CI_JOB_TOKEN=test-token CI_API_V4_URL=https://gitlab.example/api/v4 \
+    perl -MPOSIX=WNOHANG -e '
+      my $pid = fork();
+      defined $pid or die "fork: $!";
+      if (!$pid) { setpgrp(0, 0); exec @ARGV or die "exec: $!"; }
+      my $reaped = 0;
+      $SIG{ALRM} = sub {
+        if (!$reaped) {
+          kill "KILL", $pid, -$pid;
+          waitpid($pid, 0);
+        }
+        die "mirror did not exit promptly on TERM\n";
+      };
+      alarm 5;
+      select undef, undef, undef, 0.02 until -f "$ENV{MIRROR_STATE}/ready";
+      kill "TERM", $pid, -$pid or die "could not signal mirror: $!";
+      my $wp = waitpid($pid, 0);
+      $reaped = 1 if $wp == $pid;
+      alarm 0;
+      $wp == $pid && ($? & 127) == 0 && ($? >> 8) != 0 or die "expected non-zero trap exit, got $?\n";
+    ' -- /bin/sh "$root/scripts/mirror.sh" > "$work/mirror-term.out" 2>&1; then
+  echo "FAIL: TERM must stop mirror without retrying or leaking work directory"
+  cat "$work/mirror-term.out"
+  fail=1
+elif [ "$(mirror_curl_calls)" -ne 1 ] || [ -e "$work/mirror-state/mirrored" ] ||
+  [ -n "$(find "$work/mirror-tmp" -maxdepth 1 -name 'busbar-mirror-*' -print)" ]; then
+  echo "FAIL: TERM must stop mirror after 1 curl attempt with no mirrored marker or leftover work directory"
+  fail=1
+else
+  echo "ok: mirror stops cleanly on TERM without retrying or leaking work directory"
 fi
 
 mkdir "$work/empty-bucket" || exit 1

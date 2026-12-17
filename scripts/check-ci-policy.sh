@@ -543,7 +543,7 @@ LC_ALL=C awk '
     in_variables = variables_indent >= 0
     if (value ~ /^[|>][0-9+-]*$/) {
       block_scalar = 1
-      block_indent = indent
+      block_indent = indent + length(s) - length(field)
     }
     if (value ~ /^&[A-Za-z0-9_.-]+([[:space:]]|$)/) {
       name = anchor_name(value)
