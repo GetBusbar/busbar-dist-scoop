@@ -91,8 +91,10 @@ The linter rejects a manifest in any of these cases. The fixtures under `tests/f
 - `version` is not valid semver.
 - `hash` is not a 64-character lowercase hexadecimal SHA-256.
 - `url`, `homepage` or `autoupdate` uses `http://` instead of `https://`.
-- An `architecture` entry has no `url`.
-- A `bin` entry uses path traversal or a drive-qualified path, points at a script extension or a system executable, or uses an alias/argument tuple form.
+- An `architecture` entry has no effective `url` (neither its own nor a top-level fallback).
+- A `bin` entry uses path traversal or a drive-qualified path, points at a script extension or a system executable, or is a tuple carrying arguments. Only `[target, alias]` pairs with a validated alias are allowed.
+- `license`, `description` or `notes` contains terminal control characters.
+- `autoupdate.hash.url` does not expand to an approved, version-specific `/SHA256SUMS` URL without a query or fragment.
 - `extract_dir` is absolute or uses path traversal.
 
 ## Testing
