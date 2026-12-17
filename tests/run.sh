@@ -888,6 +888,24 @@ expect_fail reserved-alias 'reserved Windows device name in bin alias: "Lpt9.txt
 expect_fail reserved-alias 'reserved Windows device name in bin alias: "cOn"' "$work"
 reject missing-update-hash-getbusbar release-full 'del(.autoupdate.hash)' "autoupdate.hash requires a SHA256SUMS hash URL"
 reject off-host-update-hash-url release-full '.autoupdate.hash.url = "https://attacker.example/v$version/SHA256SUMS"' "autoupdate.hash.url must use an approved Busbar download host"
+reject pinned-update-hash-url release-full '.autoupdate.hash.url = "https://getbusbar.com/download/busbar/v1.6.0/SHA256SUMS"' \
+  'autoupdate.hash.url contains hardcoded version "1.6.0"'
+reject latest-update-hash-url release-full '.autoupdate.hash.url = "https://getbusbar.com/download/busbar/latest/SHA256SUMS"' \
+  'autoupdate.hash.url must reference the release version after expansion: "https://getbusbar.com/download/busbar/latest/SHA256SUMS"'
+reject arch-latest-update-hash-url release-full '
+  .autoupdate.architecture["64bit"].hash = {url: "https://getbusbar.com/download/busbar/latest/SHA256SUMS"} | del(.autoupdate.hash)
+' 'autoupdate.architecture.64bit.hash.url must reference the release version after expansion'
+for disguise in '#' '?'; do
+  case "$disguise" in '#') name=fragment ;; *) name=query ;; esac
+  reject "update-hash-$name-disguise" release-full '
+    .autoupdate.hash.url = "https://getbusbar.com/download/busbar/v$version/busbar-x86_64-pc-windows-msvc.zip'"$disguise"'/SHA256SUMS"
+  ' 'autoupdate.hash.url must not contain a query or fragment: "https://getbusbar.com/download/busbar/v'
+done
+reject license-terminal-controls release-full '.license = "MIT\u001b]8;;https://evil.example/\u0007click\u001b]8;;\u0007"' \
+  "license contains disallowed control characters"
+reject license-identifier-terminal-controls release-full '.license = {identifier: "MIT\u001b[2J"}' \
+  "license.identifier contains disallowed control characters"
+accept license-identifier-plain release-full '.license = {identifier: "Apache-2.0", url: "https://www.apache.org/licenses/LICENSE-2.0"}'
 reject reserved-shim toplevel '.bin = "bin/COM1.busbar.exe"' "reserved Windows device name in bin:"
 reject reserved-bin-directory toplevel '.bin = "CON/busbar.exe"' "reserved Windows device name in bin:"
 reject reserved-extract-directory toplevel '.extract_dir = "NUL"' "unsafe path in extract_dir"
@@ -1493,6 +1511,8 @@ sed 's/qa|main/qa |main/' "$ci/held-mirror.yml" > "$work/workflow-regex-space.ym
 expect_policy_fail "$work/workflow-regex-space.yml" "incorrect workflow.rules routing or rule order"
 awk '{ print } /- if:.*CI_COMMIT_REF_PROTECTED/ { print "      variables: {BUSBAR_POOL_SUFFIX: \"-protected\"}" }' "$ci/allowed-tags.yml" > "$work/workflow-with-suffix.yml"
 expect_policy_fail "$work/workflow-with-suffix.yml" "BUSBAR_POOL_SUFFIX is retired and forbidden"
+awk '{ print } /- if:.*CI_COMMIT_REF_PROTECTED/ { print "      variables: {CI_DEBUG_TRACE: \"true\"}" }' "$ci/allowed-tags.yml" > "$work/workflow-with-variables.yml"
+expect_policy_fail "$work/workflow-with-variables.yml" "unexpected setting in workflow routing rule"
 awk '/- if:.*CI_COMMIT_REF_PROTECTED/ { print "    - if: '\''$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\''" } { print }' "$ci/allowed-tags.yml" > "$work/workflow-fallback-first.yml"
 expect_policy_fail "$work/workflow-fallback-first.yml" "incorrect workflow.rules routing or rule order"
 for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml"; do
@@ -1702,6 +1722,137 @@ if out=$(PATH="$work/mock-bin:$PATH" DOWNLOAD_CASE=complete \
   ! printf '%s\n' "$out" | grep -Fxq "jq install destination is a directory"; then
   echo "FAIL: jq bootstrap must refuse a directory at its destination: $out"
   fail=1
+fi
+
+# Exercise the mirror's head check, download retry, size cap and checksum without network or registry.
+mkdir "$work/mirror-bin" "$work/mirror-tmp" || exit 1
+ln -s "$work/mock-bin/uname" "$work/mirror-bin/uname" || exit 1
+cat > "$work/mirror-bin/git" <<'EOF_GIT'
+#!/bin/sh
+[ "$*" = 'ls-remote --exit-code --heads origin refs/heads/dev' ] || exit 2
+cat "$MIRROR_STATE/ls-remote"
+EOF_GIT
+cat > "$work/mirror-bin/curl" <<'EOF_MIRROR_CURL'
+#!/bin/sh
+[ "$#" -gt 0 ] && [ "$1" = -q ] || exit 2
+shift
+limit=
+proto=
+header=
+url=
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --max-filesize) limit=$2; shift ;;
+    --proto) proto=$2; shift ;;
+    -H) header=$2; shift ;;
+    -m) shift ;;
+    -*) ;;
+    *) url=$1 ;;
+  esac
+  shift
+done
+[ "$limit" = 104857600 ] && [ "$proto" = '=https' ] || exit 2
+[ "$(cat "${header#@}")" = 'JOB-TOKEN: test-token' ] || exit 2
+[ "$url" = 'https://gitlab.example/api/v4/projects/29/packages/generic/busbar-release-tools/6668cb005492f9c8c6e6feb3a223c5ff0c7c2ec8/busbar-release-x86_64-unknown-linux-gnu' ] || exit 2
+echo call >> "$MIRROR_STATE/curl-calls"
+calls=$(($(wc -l < "$MIRROR_STATE/curl-calls")))
+case "$MIRROR_CASE" in
+  oversized) head -c 104861696 /dev/zero ;;
+  interrupted) printf '%s' partial; exit 56 ;;
+  retry) if [ "$calls" -eq 1 ]; then printf '%s' partial; exit 56; fi; cat "$MIRROR_BINARY" ;;
+  *) cat "$MIRROR_BINARY" ;;
+esac
+EOF_MIRROR_CURL
+cat > "$work/mirror-bin/sha256sum" <<'EOF_MIRROR_CHECKSUM'
+#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = -c ] && [ "$2" = - ] || exit 1
+IFS= read -r line || exit 1
+expected=88a85eec54e8a8f5b094c73457fb63c3d4183ee4bc5d093198a6422b8381bf93
+path=${line#"$expected  "}
+: > "$MIRROR_STATE/checksum-called"
+[ "$path" != "$line" ] && cmp -s "$path" "$MIRROR_BINARY" && [ "$MIRROR_CASE" != bad-checksum ]
+EOF_MIRROR_CHECKSUM
+cat > "$work/mirror-binary" <<'EOF_MIRROR_BINARY'
+#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = mirror ] || exit 1
+[ ! -e "$(dirname "$0")/job-token.h" ] || exit 1
+: > "$MIRROR_STATE/mirrored"
+EOF_MIRROR_BINARY
+chmod +x "$work/mirror-bin/git" "$work/mirror-bin/curl" "$work/mirror-bin/sha256sum" || exit 1
+mirror_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+mirror_decoy=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# run_mirror CASE COMMIT_SHA [heads|decoy-only]: a decoy ref ending in refs/heads/dev always sorts first.
+run_mirror() {
+  rm -rf "$work/mirror-state" && mkdir "$work/mirror-state" || exit 1
+  printf '%s\t%s\n' "$mirror_decoy" refs/heads/x/refs/heads/dev > "$work/mirror-state/ls-remote" || exit 1
+  if [ "${3:-heads}" = heads ]; then
+    printf '%s\t%s\n' "$mirror_head" refs/heads/dev >> "$work/mirror-state/ls-remote" || exit 1
+  fi
+  out=$(PATH="$work/mirror-bin:$PATH" TMPDIR="$work/mirror-tmp" MIRROR_STATE="$work/mirror-state" \
+    MIRROR_CASE="$1" MIRROR_BINARY="$work/mirror-binary" CI_COMMIT_BRANCH=dev CI_COMMIT_SHA="$2" \
+    CI_JOB_TOKEN=test-token CI_API_V4_URL=https://gitlab.example/api/v4 sh "$root/scripts/mirror.sh" 2>&1)
+  mirror_status=$?
+  for leftover in "$work/mirror-tmp"/busbar-mirror-*; do
+    if [ -e "$leftover" ]; then
+      echo "FAIL: mirror ($1) left its work directory behind: $leftover"
+      fail=1
+      rm -rf "$leftover"
+    fi
+  done
+}
+mirror_curl_calls() {
+  if [ -f "$work/mirror-state/curl-calls" ]; then
+    echo $(($(wc -l < "$work/mirror-state/curl-calls")))
+  else
+    echo 0
+  fi
+}
+for mirror_case in complete retry; do
+  run_mirror "$mirror_case" "$mirror_head"
+  if [ "$mirror_status" -eq 0 ] && [ -f "$work/mirror-state/mirrored" ]; then
+    echo "ok: mirror verifies and runs busbar-release ($mirror_case)"
+  else
+    echo "FAIL: mirror must verify and run busbar-release ($mirror_case): $out"
+    fail=1
+  fi
+done
+if [ "$(mirror_curl_calls)" -ne 2 ]; then
+  echo "FAIL: mirror must retry a partial transfer once, got $(mirror_curl_calls) attempts"
+  fail=1
+fi
+for mirror_case in interrupted oversized bad-checksum; do
+  run_mirror "$mirror_case" "$mirror_head"
+  case "$mirror_case" in
+    interrupted) want_calls=4; want_message='mirror: download failed or exceeded 104857600 bytes' ;;
+    oversized) want_calls=1; want_message='mirror: download failed or exceeded 104857600 bytes' ;;
+    bad-checksum) want_calls=1; want_message= ;;
+  esac
+  if [ "$mirror_status" -eq 0 ] || [ -e "$work/mirror-state/mirrored" ] ||
+    [ "$(mirror_curl_calls)" -ne "$want_calls" ] ||
+    { [ "$mirror_case" = bad-checksum ] && [ ! -e "$work/mirror-state/checksum-called" ]; } ||
+    { [ "$mirror_case" != bad-checksum ] && [ -e "$work/mirror-state/checksum-called" ]; } ||
+    { [ -n "$want_message" ] && ! printf '%s\n' "$out" | grep -Fxq "$want_message"; }; then
+    echo "FAIL: mirror must refuse a $mirror_case download after $want_calls attempt(s): $out"
+    fail=1
+  else
+    echo "ok: mirror refuses a $mirror_case download"
+  fi
+done
+run_mirror complete "$mirror_decoy"
+if [ "$mirror_status" -ne 0 ] || [ "$(mirror_curl_calls)" -ne 0 ] || [ -e "$work/mirror-state/mirrored" ] ||
+  ! printf '%s\n' "$out" | grep -Fxq "mirror: skipping stale commit $mirror_decoy (head of dev is $mirror_head)"; then
+  echo "FAIL: mirror must skip a stale commit using the exact branch ref: $out"
+  fail=1
+else
+  echo "ok: mirror skips a stale commit using the exact branch ref"
+fi
+run_mirror complete "$mirror_decoy" decoy-only
+if [ "$mirror_status" -eq 0 ] || [ "$(mirror_curl_calls)" -ne 0 ] ||
+  ! printf '%s\n' "$out" | grep -Fxq 'mirror: exact ref refs/heads/dev not found in remote heads'; then
+  echo "FAIL: mirror must refuse when only a suffix-matching decoy ref exists: $out"
+  fail=1
+else
+  echo "ok: mirror refuses a suffix-matching decoy ref"
 fi
 
 mkdir "$work/empty-bucket" || exit 1

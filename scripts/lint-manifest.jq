@@ -386,14 +386,19 @@ def check_extract_field($o; $k; $where; $seg_re):
       "\($k)\($where) must be a string or array of strings"
     end
   else empty end;
+def has_terminal_controls:
+  test("[\\x00-\\x08\\x0b-\\x1f\\x7f\u0080-\u009f\u2028\u2029]");
 def check_license:
   if (has("license") | not) or (.license == null) or (.license == "") then
     "missing license"
   elif (.license | is_nonempty_str) then
-    empty
+    # `scoop info` prints the license verbatim to the console.
+    if (.license | has_terminal_controls) then "license contains disallowed control characters" else empty end
   elif (.license | type) == "object" then
     (.license | unknown_fields(["identifier", "url"]; "license")),
-    (if (.license.identifier? | is_nonempty_str) then empty else "license.identifier must be a non-empty string" end),
+    (if (.license.identifier? | is_nonempty_str | not) then "license.identifier must be a non-empty string"
+     elif (.license.identifier | has_terminal_controls) then "license.identifier contains disallowed control characters"
+     else empty end),
     (if (.license | has("url")) then
       if (.license.url | is_https_url) then empty else "license.url must be an https:// URL: \(.license.url | display)" end
     else empty end)
@@ -728,7 +733,10 @@ def check_update_hash($where):
     else empty end),
     (if (has("url") | not) or (.url | is_nonempty_str | not) then
       "\($where).url must be an https:// URL ending in /SHA256SUMS after expansion"
-    else empty end)
+    else
+      # A pinned checksum file has no entry for other versions, so Scoop would fall back to TOFU hashing.
+      .url | url_embedded_versions("")[] | "\($where).url contains hardcoded version \(. | display)"
+    end)
   end;
 def update_samples($current):
   (["1.7.0", "1.2.3-rc.1", "2.0.0", "1.7.0+build.1",
@@ -806,6 +814,12 @@ def check_effective_update_hash($urls; $hash; $captures; $current; $where):
        (if ($hash.url | is_nonempty_str) and
            ($checksum | (is_https_url | not) or has_unresolved_placeholder or (test("/SHA256SUMS\\z") | not)) then
          "\($where).url must be an https:// URL ending in /SHA256SUMS after expansion with no unresolved placeholders"
+       elif ($hash.url | is_nonempty_str) and ($checksum | test("[?#]")) then
+         # A query or fragment can make any fetched file look like /SHA256SUMS.
+         "\($where).url must not contain a query or fragment: \($checksum | display)"
+       elif ($hash.url | is_nonempty_str) and ($checksum | contains($sample.version) | not) then
+         # A version-independent checksum file (e.g. /latest/) cannot cover pinned-version installs.
+         "\($where).url must reference the release version after expansion: \($checksum | display)"
        elif ($hash.url | is_nonempty_str) and ($checksum | is_approved_busbar_download_url | not) then
          "\($where).url must use an approved Busbar download host (getbusbar.com or github.com/GetBusbar): \($checksum | display)"
        else empty end),
@@ -1053,9 +1067,6 @@ def check_conflicting_url_hashes:
     | {url: (.u[$i] | canonical_download_url), hash: .h[$i]}
   ] | group_by(.url)[] | select(([.[].hash] | unique | length) > 1) |
     "conflicting sha256 hashes for download url: \(.[0].url | display)";
-
-def has_terminal_controls:
-  test("[\\x00-\\x08\\x0b-\\x1f\\x7f\u0080-\u009f\u2028\u2029]");
 
 def check_manifest:
   unknown_fields(["version", "description", "homepage", "license", "url", "hash", "bin",

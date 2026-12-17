@@ -24,6 +24,10 @@ if [ "$cancelled" -ne 0 ]; then
   exit 1
 fi
 trap 'exit 1' HUP INT TERM
+# A signal between the check above and the trap switch only set the flag.
+if [ "$cancelled" -ne 0 ]; then
+  exit 1
+fi
 chmod 700 "$stage"
 (
   cd "$stage"

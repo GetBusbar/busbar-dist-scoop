@@ -40,9 +40,19 @@ url="$CI_API_V4_URL/projects/29/packages/generic/busbar-release-tools/$REV/$bin"
 
 MAX_BYTES=104857600
 echo "mirror: fetching $bin @ $REV"
-(curl -fsS -m 300 --proto =https --max-filesize "$MAX_BYTES" \
-  --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 600 \
-  -H @"$hdr" "$url" && : > "$work/download.ok") | head -c "$((MAX_BYTES + 1))" > "$work/$bin"
+# curl's own --retry appends to piped output, so each attempt truncates the file instead.
+# -q must come first so ~/.curlrc cannot weaken TLS for the request carrying the job token.
+attempt=1
+while
+  rm -f "$work/download.ok"
+  (curl -q -fsS -m 300 --proto =https --max-filesize "$MAX_BYTES" \
+    -H @"$hdr" "$url" && : > "$work/download.ok") | head -c "$((MAX_BYTES + 1))" > "$work/$bin"
+  [ ! -f "$work/download.ok" ] && [ "$attempt" -lt 4 ] &&
+    bytes=$(wc -c < "$work/$bin") && [ "$bytes" -le "$MAX_BYTES" ]
+do
+  attempt=$((attempt + 1))
+  sleep 2
+done
 if ! bytes=$(wc -c < "$work/$bin") || ! [ "$bytes" -le "$MAX_BYTES" ] || [ ! -f "$work/download.ok" ]; then
   echo "mirror: download failed or exceeded $MAX_BYTES bytes" >&2
   exit 1
