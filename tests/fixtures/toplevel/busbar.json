@@ -3,7 +3,7 @@
   "description": "Single-binary LLM gateway",
   "homepage": "https://getbusbar.com",
   "license": "Apache-2.0",
-  "url": "https://getbusbar.com/download/busbar/1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip",
+  "url": "https://getbusbar.com/download/busbar/1.6.0/busbar-1.6.0-windows.zip",
   "hash": "1111111111111111111111111111111111111111111111111111111111111111",
   "bin": "busbar.exe"
 }

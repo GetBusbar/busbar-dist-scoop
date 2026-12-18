@@ -56,9 +56,9 @@ scoop update
 scoop info busbar
 ```
 
-`scoop info` shows the **installed** version under `Version`. When the bucket has a newer manifest, it also shows an `Update to <version> available` line. Check that line, not `Version`:
+`scoop info` shows the version under `Version`; when the bucket has a newer manifest, that line appends `(Update to <version> available)`, e.g. `Version : 1.5.5 (Update to 1.6.0 available)`. Check that line:
 
-- If it says `Update to 1.6.0 available`, the bucket has 1.6.0. Upgrade:
+- If it shows `(Update to 1.6.0 available)`, the bucket has 1.6.0. Upgrade:
 
   ```powershell
   scoop update busbar

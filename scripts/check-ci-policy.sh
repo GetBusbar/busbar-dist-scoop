@@ -2,9 +2,26 @@
 # Check the repository's CI YAML conventions. Policy-bearing mappings must
 # use block form. Tag sequences may use flow form, block form, or anchors.
 set -eu
+require_tags=
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --require-tag)
+      [ "$#" -ge 2 ] || { echo "check-ci-policy: --require-tag requires <job>=<tag>" >&2; exit 2; }
+      require_tags=${require_tags:+$require_tags
+}$2
+      shift 2 ;;
+    --require-tag=*)
+      require_tags=${require_tags:+$require_tags
+}${1#--require-tag=}
+      shift ;;
+    --) shift; break ;;
+    -*) echo "check-ci-policy: unknown option: $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
 file=${1:-.gitlab-ci.yml}
 case $file in /*) ;; *) file=./$file ;; esac
-LC_ALL=C awk '
+REQ_TAGS="$require_tags" LC_ALL=C awk '
   function trim(s) {
     sub(/^[[:space:]]+/, "", s)
     sub(/[[:space:]]+$/, "", s)
@@ -132,6 +149,7 @@ LC_ALL=C awk '
       report(job_line, "job must declare an explicit timeout of at least 3h")
     if (job_line && !job_tags)
       report(job_line, "job must declare an explicit non-empty tags list")
+    job_name = ""
     job_line = job_indent = job_timeout = job_tags = 0
   }
   function anchor_name(s) {
@@ -221,6 +239,7 @@ LC_ALL=C awk '
       return
     }
     s = unquote(s)
+    if (tag_list && job_name != "") job_tag_seen[job_name, s] = 1
     if (s ~ /-protected$/)
       report(line, "retired protected runner tag " s)
     else if (s !~ /^[A-Za-z0-9_.-]+$/)
@@ -521,7 +540,11 @@ LC_ALL=C awk '
     if (!indent) {
       if (key == "include")
         report(NR, "include is not allowed in this repository\047s CI config")
-      if (key !~ reserved && key !~ /^\./) job_line = NR
+      if (key !~ reserved && key !~ /^\./) {
+        job_line = NR
+        job_name = key
+        job_start_line[key] = NR
+      }
       if (key == "variables") {
         if (++variable_maps != 1) report(NR, "duplicate top-level variables mapping")
         root_variables = (value == "")
@@ -624,6 +647,20 @@ LC_ALL=C awk '
     finish_job()
     if (rule != (mirror_workflow ? 5 : 4))
       report(NR, "workflow.rules must contain the complete ordered routing rules")
+    n_req = split(ENVIRON["REQ_TAGS"], req_lines, "\n")
+    for (i = 1; i <= n_req; i++) {
+      if (req_lines[i] == "") continue
+      eq = index(req_lines[i], "=")
+      if (!eq) {
+        report(NR, "invalid --require-tag specification: " req_lines[i])
+        continue
+      }
+      rj = substr(req_lines[i], 1, eq - 1)
+      rt = substr(req_lines[i], eq + 1)
+      if (!((rj, rt) in job_tag_seen)) {
+        report((rj in job_start_line) ? job_start_line[rj] : NR, rj " requires runner tag " rt)
+      }
+    }
     exit failed
   }
 ' "$file"

@@ -164,7 +164,7 @@ reject archive-suffix-exe-bin-mismatch toplevel '.url = "https://getbusbar.com/b
 reject inherited-plain-download-bin-mismatch toplevel '.url = "https://getbusbar.com/busbar.exe" | .architecture = {"64bit":{"bin":"different.exe"}}' "bin target does not match a download destination filename under architecture.64bit"
 reject surplus-extract-directories toplevel '.extract_dir = ["docs", "bin"]' "extract_dir has more entries than extractable downloads"
 reject inherited-surplus-extract-directories toplevel '.extract_dir = ["docs", "bin"] | .architecture = {"64bit":{}}' "extract_dir has more entries than extractable downloads under architecture.64bit"
-reject surplus-extract-directories-with-plain-download toplevel '.url = [.url, "https://getbusbar.com/readme.txt"] | .hash = [.hash, .hash] | .extract_dir = ["docs", "bin"]' "extract_dir has more entries than extractable downloads"
+reject surplus-extract-directories-with-plain-download toplevel '.url = [.url, "https://getbusbar.com/readme.txt"] | .hash = [.hash, ("2" * 64)] | .extract_dir = ["docs", "bin"]' "extract_dir has more entries than extractable downloads"
 
 escaped_dir=$(printf 'escaped-"\\\n\302\205\342\200\250')
 accept "$escaped_dir/pass" toplevel '.'
@@ -391,17 +391,18 @@ reject array-root toplevel '[.]' "manifest root must be a JSON object"
 reject control-version toplevel '.version = "1.\u0085.0"' 'version must be valid semver: "1.\u0085.0"'
 
 reject missing-array-hash toplevel '.url = [.url, "https://getbusbar.com/README.txt"]' "url and hash counts do not match"
-accept array-download toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash]'
+accept array-download toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, ("2" * 64)]'
+reject duplicate-hash toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash]' "duplicate hash (top level, no architecture block)"
 reject duplicate-download-url toplevel '.url = [.url, .url] | .hash = [.hash, ("1" * 64)]' "duplicate url"
 reject overflow-port toplevel '.url = "https://getbusbar.com:65536/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 reject zero-port toplevel '.url = "https://getbusbar.com:0/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 reject url-backslash-query toplevel '.url += "?x=a\\b"' "url (top level, no architecture block) must be an https:// URL"
 reject url-backslash-fragment toplevel '.url += "#a\\b/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
-accept valid-ports toplevel '.url = ["https://getbusbar.com:443/busbar.zip", "https://getbusbar.com:8443/README.txt"] | .hash = [.hash, .hash]'
+accept valid-ports toplevel '.url = ["https://getbusbar.com:443/busbar.zip", "https://getbusbar.com:8443/README.txt"] | .hash = [.hash, ("2" * 64)]'
 accept inherited-download toplevel '.architecture = {"64bit":{"extract_dir":"bin"}}'
 accept inherited-url toplevel '.architecture = {"64bit":{"hash":.hash}}'
 accept inherited-hash toplevel '.architecture = {"64bit":{"url":.url}}'
-accept inherited-null-download toplevel '.architecture = {"64bit":{"url":null,"hash":null}}'
+reject inherited-null-download toplevel '.architecture = {"64bit":{"url":null,"hash":null}}' "url under architecture.64bit must not be null"
 accept inherited-64bit toplevel '.url = "https://getbusbar.com/download/busbar/1.6.0/busbar-1.6.0-windows.zip" | .architecture = {"32bit":{}, "arm64":{}}'
 reject invalid-architecture arch '.architecture.x86_64 = .architecture["64bit"] | del(.architecture["64bit"])' "unsupported architecture:"
 reject missing-64bit arch '.architecture.arm64 = .architecture["64bit"] | del(.architecture["64bit"])' "missing effective 64bit download"
@@ -450,12 +451,18 @@ reject url-host-lookalike-userinfo toplevel '.url = "https://getbusbar.com@evil.
 reject url-query-wrong-filename toplevel '.url = "https://getbusbar.com/download/busbar.exe?v=1.6.0" | .bin = "busbar.exe"' "bin target"
 accept url-query-file-param toplevel '.url = "https://getbusbar.com/dl?file=busbar.exe" | .bin = "busbar.exe"'
 reject notes-ansi-escape toplevel '.notes = "\u001b[2Jspoof"' "notes contains disallowed control characters"
+reject empty-notes-array toplevel '.notes = []' "notes array must not be empty"
 reject description-ansi-escape toplevel '.description = "Busbar \u001b[31mred"' "description contains disallowed control characters"
 reject autoupdate-empty-url-clean-diag release-full '.autoupdate.architecture["64bit"].url = "" | .autoupdate.architecture["64bit"].hash = {"url":"https://getbusbar.com/$version/SHA256SUMS"}' "url under autoupdate.architecture.64bit must be an https:// URL"
 reject autoupdate-unapproved-host release-full '.autoupdate.architecture["64bit"].url = "https://evil.example/v$version/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must use an approved Busbar download host"
 # The host allowlist covers every bucket manifest, not only busbar.json.
-reject_generic generic-unapproved-download-host toplevel '.url = "https://attacker.example/busbar-cli-1.6.0-x86_64-pc-windows-msvc.zip" | .bin = "busbar-cli.exe"' "url (top level, no architecture block) must use an approved Busbar download host"
-accept github-release-download-host toplevel '.url = "https://github.com/GetBusbar/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"'
+reject_generic generic-unapproved-download-host toplevel '.url = "https://attacker.example/busbar-cli-1.6.0-windows.zip" | .bin = "busbar-cli.exe"' "url (top level, no architecture block) must use an approved Busbar download host"
+accept github-release-download-host release-full '
+  .architecture["64bit"].url = "https://github.com/GetBusbar/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip" |
+  .autoupdate.architecture["64bit"].url = "https://github.com/GetBusbar/busbar/releases/download/v$version/busbar-$version-x86_64-pc-windows-msvc.zip" |
+  .autoupdate.hash.url = "$baseurl/SHA256SUMS"
+'
+reject toplevel-x64-asset toplevel '.url = "https://getbusbar.com/download/busbar/1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "wrong-architecture download asset"
 reject autoupdate-custom-match-busbar release-full '.checkver = "v([0-9.]+)-(?<build>[0-9]+)" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$matchBuild/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must not depend on custom checkver captures"
 reject autoupdate-custom-match-header-busbar release-full '.checkver = "v([0-9.]+)-(?<header>[0-9]+)" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/$matchHeader/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must not depend on custom checkver captures"
 reject autoupdate-version-only-in-fragment release-full '.autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v1.6.0/busbar-x86_64-pc-windows-msvc.zip#/$version.zip"' "url under autoupdate.architecture.64bit must contain the \$version placeholder"
@@ -620,12 +627,12 @@ reject jsonpath-invalid-regex release-full '.checkver.jsonpath = "$.releases[?(@
 reject jsonpath-second-invalid-regex release-full '.checkver.jsonpath = "$.releases[?(@.tag =~ /v/ && @.name =~ /a\\K/)].tag"' "checkver.jsonpath must be a valid version extractor"
 accept jsonpath-array release-full '.checkver.jp = "$[\u0027versions\u0027][*][0]"'
 accept jsonpath-brackets-in-literals release-full '.checkver.jp = "$.items[?(@.name =~ /x[2147483648]/)][\u0027x[::0]\u0027]"'
-for path in tag_name release.tag_name 'items[0].version' '[0].version' \
-    '$[2147483647]' '$[0,2147483647]' '$[-2147483648:2147483647:-1]' \
+for path in '$[2147483647]' '$[0,2147483647]' '$[-2147483648:2147483647:-1]' \
     '$.versions[-1:]' '$.versions[:-1]' '$.versions[0:10:2]'; do
   accept jsonpath-selector release-full ".checkver.jp = \"$path\""
 done
-for path in '$[2147483648]' '$[-2147483649]' '$[0,2147483648]' \
+for path in tag_name release.tag_name 'items[0].version' '[0].version' \
+    '$[2147483648]' '$[-2147483649]' '$[0,2147483648]' \
     '$.versions[-1]' '$.versions[0,-1]' '$.items[?(@.versions[-1] == 1)]' \
     '$[-2147483649:5]' '$[0:2147483648]' '$[::2147483648]' '$[::0]' '$[0:5:0]' \
     '$.items[?(@.versions[2147483648] == 1)]' 'release.'; do
@@ -635,12 +642,12 @@ reject jsonpath-unclosed release-full '.checkver.jsonpath = "$.version["' "check
 reject jsonpath-trailing-dot release-full '.checkver.jp = "$.version."' "checkver.jp must be a valid version extractor"
 reject jsonpath-unclosed-quote release-full '.checkver.jp = "$[\u0027version]"' "checkver.jp must be a valid version extractor"
 
-accept root-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture, .autoupdate.architecture)'
-reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
-accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"] | .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}'
+accept root-autoupdate release-full '. += .architecture["64bit"] | .url |= sub("x86_64-pc-windows-msvc"; "windows") | .autoupdate.url = (.autoupdate.architecture["64bit"].url | sub("x86_64-pc-windows-msvc"; "windows")) | del(.architecture, .autoupdate.architecture)'
+reject root-autoupdate-count toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, ("2" * 64)] | .autoupdate.url = "https://getbusbar.com/$version/busbar.zip"' "autoupdate url count does not match manifest url count under autoupdate"
+accept root-autoupdate-array toplevel '.url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, ("2" * 64)] | .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"] | .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}'
 capture_downloads='
   .checkver = "v([0-9.]+)-(?<asset>[a-z]+)-(?<docs>[a-z]+)" |
-  .url = [.url, "https://getbusbar.com/docs.zip"] | .hash = [.hash, .hash] |
+  .url = [.url, "https://getbusbar.com/docs.zip"] | .hash = [.hash, ("2" * 64)] |
   .autoupdate.url = ["https://getbusbar.com/$version/$matchAsset.zip", "https://getbusbar.com/$version/$matchDocs.zip"] |
   .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}
 '
@@ -648,24 +655,24 @@ accept_generic distinct-autoupdate-captures toplevel "$capture_downloads"
 reject duplicate-autoupdate-capture toplevel "$capture_downloads | .autoupdate.url[1] = .autoupdate.url[0]" \
   "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-duplicate-filename toplevel '
-  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, ("2" * 64)] |
   .autoupdate.url = ["https://getbusbar.com/a/$version.zip", "https://getbusbar.com/b/$version/$dotVersion.zip"]
 ' "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-version-suffix-collision toplevel '
-  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, ("2" * 64)] |
   .autoupdate.url = ["https://getbusbar.com/a/$version/asset-$versionwin.zip", "https://getbusbar.com/b/$version/asset-1.7.0win.zip"]
 ' "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-longest-match-key toplevel '
-  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, ("2" * 64)] |
   .checkver = "v([0-9.]+)-(?<build>[0-9]+)-(?<build_tag>[0-9]+)" |
   .autoupdate.url = ["https://getbusbar.com/a/$versionwin/asset-$matchBuild_Tagwin.zip", "https://getbusbar.com/b/$versionwin/asset-103win.zip"]
 ' "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-patch-filename-collision toplevel '
-  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, ("2" * 64)] |
   .autoupdate.url = ["https://getbusbar.com/a/$version/busbar-$patchVersion.zip", "https://getbusbar.com/b/$version/busbar-0.zip"]
 ' "duplicate download destination filename under autoupdate"
 reject expanded-autoupdate-stable-prerelease-filename-collision toplevel '
-  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, .hash] |
+  .url = [.url, "https://getbusbar.com/README.txt"] | .hash = [.hash, ("2" * 64)] |
   .autoupdate.url = ["https://getbusbar.com/a/$version/busbar-$preReleaseVersion.zip", "https://getbusbar.com/b/$version/busbar-$version.zip"]
 ' "duplicate download destination filename under autoupdate"
 # The stable sample fits exactly, while the longer prerelease exceeds the limit.
@@ -684,7 +691,7 @@ accept autoupdate-version-suffix toplevel '.autoupdate.url = "https://getbusbar.
 reject autoupdate-build-filename toplevel '.autoupdate.url = "https://getbusbar.com/$version/setup.exe#/busbar$buildVersion.exe"' "direct download destination filename under autoupdate must be invariant"
 accept autoupdate-fixed-rename toplevel '.autoupdate.url = "https://getbusbar.com/$version/busbar-$majorVersion.exe#/busbar.exe" | .autoupdate.hash = {url: "$baseurl/SHA256SUMS"}'
 reject autoupdate-drops-mixed-direct-bin toplevel '
-  .url = [.url, "https://getbusbar.com/1.6.0/busbar.exe"] | .hash = [.hash, .hash] |
+  .url = [.url, "https://getbusbar.com/1.6.0/busbar.exe"] | .hash = [.hash, ("2" * 64)] |
   .autoupdate.url = ["https://getbusbar.com/$version/busbar.zip", "https://getbusbar.com/$version/README.txt"]
 ' "bin target does not match a download destination filename under autoupdate"
 reject autoupdate-jsonpath-match toplevel '
@@ -728,7 +735,7 @@ reject autoupdate-missing-numbered-match toplevel '
 reject arch-autoupdate-extract-with-plain-download release-full '.extract_dir = "payload" | .autoupdate.architecture["64bit"].url = "https://getbusbar.com/$version/busbar.exe"' "extract_dir has more entries than extractable downloads under autoupdate.architecture.64bit"
 reject arch-autoupdate-count release-full '.autoupdate.architecture["64bit"].url |= [., "https://getbusbar.com/$version/README.txt"]' "autoupdate url count does not match manifest url count under autoupdate.architecture.64bit"
 accept arch-autoupdate-singleton release-full '.autoupdate.architecture["64bit"].url |= [.]'
-accept inherited-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .architecture["64bit"].hash, .autoupdate.architecture) | .architecture["64bit"].extract_dir = "bin"'
+accept inherited-autoupdate release-full '. += .architecture["64bit"] | .url |= sub("x86_64-pc-windows-msvc"; "windows") | .autoupdate.url = (.autoupdate.architecture["64bit"].url | sub("x86_64-pc-windows-msvc"; "windows")) | del(.architecture["64bit"].url, .architecture["64bit"].hash, .autoupdate.architecture) | .architecture["64bit"].extract_dir = "bin"'
 reject mixed-autoupdate release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url' "autoupdate cannot mix root and architecture download URLs"
 reject autoupdate-arch-hash-override release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .autoupdate.architecture)' "autoupdate cannot mix a root download URL and architecture hashes"
 reject autoupdate-ignored-arch-url release-full '. += .architecture["64bit"] | .autoupdate.url = .autoupdate.architecture["64bit"].url | del(.architecture["64bit"].url, .architecture["64bit"].hash)' "url under autoupdate.architecture.64bit is ignored when the manifest has a root url"
@@ -816,7 +823,8 @@ accept update-hash-extract-url release-full '
 '
 accept update-hash-root-url release-full '
   . + .architecture["64bit"] |
-  .autoupdate.url = .autoupdate.architecture["64bit"].url |
+  .url |= sub("x86_64-pc-windows-msvc"; "windows") |
+  .autoupdate.url = (.autoupdate.architecture["64bit"].url | sub("x86_64-pc-windows-msvc"; "windows")) |
   del(.architecture, .autoupdate.architecture) |
   .autoupdate.hash.url = "$baseurl/SHA256SUMS"
 '
@@ -829,7 +837,7 @@ reject update-hash-decoded-space release-full '
   .autoupdate.hash.url = "$baseurl/$basenameNoExt/SHA256SUMS"
 ' "$hash_url_error"
 reject update-hash-second-download release-full '
-  .architecture["64bit"] |= (.url = [.url, "https://getbusbar.com/extra.zip"] | .hash = [.hash, .hash]) |
+  .architecture["64bit"] |= (.url = [.url, "https://getbusbar.com/extra.zip"] | .hash = [.hash, ("2" * 64)]) |
   .autoupdate.architecture["64bit"].url |= [., "https://getbusbar.com/$version/extra%20asset.zip"] |
   .autoupdate.hash.url = "$baseurl/$basenameNoExt/SHA256SUMS"
 ' "$hash_url_error"
@@ -936,29 +944,29 @@ reject trailing-dot-arch-update-extract release-full '.architecture["64bit"].ext
 reject empty-dns-label toplevel '.url = "https://getbusbar..com/busbar.zip"' "url (top level, no architecture block) must be an https:// URL"
 reject invalid-download-device toplevel '.url = "https://getbusbar.com/aux.zip"' "invalid Windows download destination filename"
 reject invalid-download-superscript-device toplevel '.url = "https://getbusbar.com/COM\u00b9.zip"' 'invalid Windows download destination filename (top level, no architecture block): reserved Windows device name "com¹.zip"'
-reject invalid-download-non-ascii toplevel '.url = ["https://getbusbar.com/\u00c9.zip", "https://getbusbar.com/\u00e9.zip"] | .hash = [.hash, .hash]' 'non-ASCII download destination filename (top level, no architecture block): "É.zip"'
+reject invalid-download-non-ascii toplevel '.url = ["https://getbusbar.com/\u00c9.zip", "https://getbusbar.com/\u00e9.zip"] | .hash = [.hash, ("2" * 64)]' 'non-ASCII download destination filename (top level, no architecture block): "É.zip"'
 expect_fail invalid-download-non-ascii 'non-ASCII download destination filename (top level, no architecture block): "é.zip"' "$work"
 reject invalid-download-rename-device toplevel '.url = ["https://getbusbar.com/a.zip#/nul.zip"] | .hash = [.hash]' "invalid Windows download destination filename"
 reject invalid-download-empty-leaf toplevel '.url = "https://getbusbar.com/a.zip#/"' "invalid Windows download destination filename"
 reject invalid-download-trailing-dot toplevel '.url = "https://getbusbar.com/a.zip."' "invalid Windows download destination filename"
 reject invalid-download-illegal-char toplevel '.url = "https://getbusbar.com/a.zip#/a*b.zip"' "invalid Windows download destination filename"
 reject invalid-download-wildcard toplevel '.url = "https://getbusbar.com/a.zip#/busbar[win].zip"' "invalid Windows download destination filename"
-reject duplicate-legacy-cache-key toplevel '.url = ["https://getbusbar.com/a/b.zip", "https://getbusbar.com/a_b.zip"] | .hash = [.hash, .hash]' "duplicate Scoop legacy cache key"
+reject duplicate-legacy-cache-key toplevel '.url = ["https://getbusbar.com/a/b.zip", "https://getbusbar.com/a_b.zip"] | .hash = [.hash, ("2" * 64)]' "duplicate Scoop legacy cache key"
 reject duplicate-fresh-cache-key toplevel '
   .url = ["https://getbusbar.com/download/17091/readme-17091.txt", "https://getbusbar.com/download/31760/readme-31760.txt"] |
-  .hash = [.hash, .hash]
+  .hash = [.hash, ("2" * 64)]
 ' "duplicate Scoop fresh cache key (top level, no architecture block): 9df4efe.txt"
-reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
-reject duplicate-download-rename toplevel '.url = ["https://getbusbar.com/a.zip#/same.zip", "https://getbusbar.com/b.zip#/SAME.ZIP"] | .hash = [.hash, .hash]' "duplicate download destination filename"
-reject duplicate-download-rename-query toplevel '.url = ["https://getbusbar.com/a.zip#/bundle.zip?source=cdn", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
-reject duplicate-download-query-rename toplevel '.url = ["https://getbusbar.com/a.zip?q=1#/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
-reject duplicate-download-query-fragment toplevel '.url = ["https://getbusbar.com/a.zip?q=1#frag", "https://getbusbar.com/a.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
-reject duplicate-download-query-leaf toplevel '.url = ["https://getbusbar.com/a.zip?path=/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, .hash]' "duplicate download destination filename"
-accept distinct-download-renames toplevel '.url = ["https://getbusbar.com/a/bundle.zip#/a.zip", "https://getbusbar.com/b/bundle.zip#/b.zip"] | .hash = [.hash, .hash]'
+reject duplicate-download-filename toplevel '.url = ["https://getbusbar.com/a/bundle.zip?x=1", "https://getbusbar.com/b/BUNDLE.ZIP"] | .hash = [.hash, ("2" * 64)]' "duplicate download destination filename"
+reject duplicate-download-rename toplevel '.url = ["https://getbusbar.com/a.zip#/same.zip", "https://getbusbar.com/b.zip#/SAME.ZIP"] | .hash = [.hash, ("2" * 64)]' "duplicate download destination filename"
+reject duplicate-download-rename-query toplevel '.url = ["https://getbusbar.com/a.zip#/bundle.zip?source=cdn", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, ("2" * 64)]' "duplicate download destination filename"
+reject duplicate-download-query-rename toplevel '.url = ["https://getbusbar.com/a.zip?q=1#/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, ("2" * 64)]' "duplicate download destination filename"
+reject duplicate-download-query-fragment toplevel '.url = ["https://getbusbar.com/a.zip?q=1#frag", "https://getbusbar.com/a.zip"] | .hash = [.hash, ("2" * 64)]' "duplicate download destination filename"
+reject duplicate-download-query-leaf toplevel '.url = ["https://getbusbar.com/a.zip?path=/bundle.zip", "https://getbusbar.com/bundle.zip"] | .hash = [.hash, ("2" * 64)]' "duplicate download destination filename"
+accept distinct-download-renames toplevel '.url = ["https://getbusbar.com/a/bundle.zip#/a.zip", "https://getbusbar.com/b/bundle.zip#/b.zip"] | .hash = [.hash, ("2" * 64)]'
 reject duplicate-fresh-cache-key-with-rename toplevel '
-  .url = ["https://getbusbar.com/bundle#1.zip", "https://getbusbar.com/bundle#2.ZIP"] | .hash = [.hash, .hash]
+  .url = ["https://getbusbar.com/bundle#1.zip", "https://getbusbar.com/bundle#2.ZIP"] | .hash = [.hash, ("2" * 64)]
 ' "duplicate Scoop fresh cache key"
-accept distinct-fresh-cache-extensions toplevel '.url = ["https://getbusbar.com/bundle#1.zip", "https://getbusbar.com/bundle#2.txt"] | .hash = [.hash, .hash]'
+accept distinct-fresh-cache-extensions toplevel '.url = ["https://getbusbar.com/download/17091/readme-17091.txt#1.zip", "https://getbusbar.com/download/31760/readme-31760.txt#2.txt"] | .hash = [.hash, ("2" * 64)]'
 
 fixture many-errors toplevel '.extract_dir = [range(0; 60) | ("bad\n" + tostring + ("x" * 1000))]'
 expect_fail many-errors "... (11 additional errors omitted)" "$work"
@@ -1813,6 +1821,7 @@ echo call >> "$MIRROR_STATE/curl-calls"
 calls=$(($(wc -l < "$MIRROR_STATE/curl-calls")))
 case "$MIRROR_CASE" in
   oversized) head -c 104861696 /dev/zero ;;
+  oversized-header) exit 63 ;;
   interrupted) printf '%s' partial; exit 56 ;;
   retry) if [ "$calls" -eq 1 ]; then printf '%s' partial; exit 56; fi; cat "$MIRROR_BINARY" ;;
   stall) : > "$MIRROR_STATE/ready"; sleep 10; exit 56 ;;
@@ -1901,11 +1910,11 @@ else
   echo "FAIL: mirror must run for release tags without CI_COMMIT_BRANCH or git: $out"
   fail=1
 fi
-for mirror_case in interrupted oversized bad-checksum; do
+for mirror_case in interrupted oversized oversized-header bad-checksum; do
   run_mirror "$mirror_case" "$mirror_head"
   case "$mirror_case" in
     interrupted) want_calls=4; want_message='mirror: download failed or exceeded 104857600 bytes' ;;
-    oversized) want_calls=1; want_message='mirror: download failed or exceeded 104857600 bytes' ;;
+    oversized|oversized-header) want_calls=1; want_message='mirror: download failed or exceeded 104857600 bytes' ;;
     bad-checksum) want_calls=1; want_message= ;;
   esac
   if [ "$mirror_status" -eq 0 ] || [ -e "$work/mirror-state/mirrored" ] ||
@@ -2130,11 +2139,22 @@ reject github-repo-jsonpath release-full '
   .checkver = {github: "https://github.com/GetBusbar/busbar", jsonpath: "$.tag_name"}
 ' "checkver.github with jsonpath or jp requires an https://api.github.com/repos/... URL"
 accept github-api-jsonpath release-full '
-  .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar", jsonpath: "$.tag_name"}
-'
-reject github-api-extra-path release-full '
   .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar/releases/latest", jsonpath: "$.tag_name"}
+'
+reject github-api-bare-repo release-full '
+  .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar", jsonpath: "$.tag_name"}
 ' "checkver.github must be a GitHub repository or repository API URL"
+sed 's/^  tags: \["nix"\]$/  tags: ["nix"] # Unix runner/' "$root/.gitlab-ci.yml" > "$work/commented-tags.yml" || exit 1
+if ! out=$(sh "$policy" --require-tag manifest-lint=nix --require-tag ci-pool-tags=nix "$work/commented-tags.yml" 2>&1); then
+  echo "FAIL: CI policy must accept commented runner tags: $out"
+  fail=1
+fi
+sed 's/^  tags: \["nix"\]$/  tags: ["native"]/' "$root/.gitlab-ci.yml" > "$work/wrong-runner-tag.yml" || exit 1
+if out=$(sh "$policy" --require-tag manifest-lint=nix "$work/wrong-runner-tag.yml" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fq "manifest-lint requires runner tag nix"; then
+  echo "FAIL: CI policy must refuse wrong runner tag ($out)"
+  fail=1
+fi
 
 expect_lint_output 1 "FAIL: bucket directory argument must not be empty" sh "$lint" --require-manifests ""
 expect_lint_output 1 "FAIL: REQUIRE_MANIFESTS must be 0 or 1" env REQUIRE_MANIFESTS=2 sh "$lint" "$valid"
