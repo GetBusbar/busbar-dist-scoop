@@ -44,10 +44,17 @@ echo "mirror: fetching $bin @ $REV"
 # -q must come first so ~/.curlrc cannot weaken TLS for the request carrying the job token.
 attempt=1
 while
-  rm -f "$work/download.ok"
-  (curl -q -fsS -m 300 --proto =https --max-filesize "$MAX_BYTES" \
-    -H @"$hdr" "$url" && : > "$work/download.ok") | head -c "$((MAX_BYTES + 1))" > "$work/$bin"
-  [ ! -f "$work/download.ok" ] && [ "$attempt" -lt 4 ] &&
+  rm -f "$work/download.ok" "$work/curl.rc"
+  {
+    curl -q -fsS -m 300 --proto =https --max-filesize "$MAX_BYTES" \
+      -H @"$hdr" "$url" && : > "$work/download.ok"
+    echo $? > "$work/curl.rc"
+  } | head -c "$((MAX_BYTES + 1))" > "$work/$bin"
+  curl_rc=1
+  if [ -f "$work/curl.rc" ]; then
+    curl_rc=$(cat "$work/curl.rc")
+  fi
+  [ ! -f "$work/download.ok" ] && [ "$attempt" -lt 4 ] && [ "$curl_rc" -ne 63 ] &&
     bytes=$(wc -c < "$work/$bin") && [ "$bytes" -le "$MAX_BYTES" ]
 do
   attempt=$((attempt + 1))

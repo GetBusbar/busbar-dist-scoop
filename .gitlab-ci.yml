@@ -29,14 +29,7 @@ manifest-lint:
     - for script in scripts/*.sh tests/run.sh; do sh -n "$script" || exit 1; done
     - sh tests/run.sh
     - sh scripts/lint-manifests.sh bucket
-    - |
-      awk '
-        /^manifest-lint:/ { lint = 1; next }
-        /^[^[:space:]#]/ { lint = 0 }
-        lint && $0 == "  tags: [\"nix\"]" { unix = 1 }
-        END { if (!unix) { print "manifest-lint requires the Unix class"; exit 1 } }
-      ' .gitlab-ci.yml
-    - sh scripts/check-ci-policy.sh .gitlab-ci.yml
+    - sh scripts/check-ci-policy.sh --require-tag manifest-lint=nix --require-tag ci-pool-tags=nix .gitlab-ci.yml
 
 # Verify CI runner tags stay on clean base classes (retired -protected tags and BUSBAR_POOL_SUFFIX are refused).
 ci-pool-tags:
@@ -46,14 +39,7 @@ ci-pool-tags:
   interruptible: true
   script:
     - uname -sm  # record the actual OS and architecture for the Unix rollout
-    - |
-      awk '
-        /^ci-pool-tags:/ { guard = 1; next }
-        /^[^[:space:]#]/ { guard = 0 }
-        guard && /^  tags: \["nix"\]/ { unix = 1 }
-        END { if (!unix) { print "ci-pool-tags requires the Unix pool"; exit 1 } }
-      ' .gitlab-ci.yml
-    - sh scripts/check-ci-policy.sh .gitlab-ci.yml
+    - sh scripts/check-ci-policy.sh --require-tag manifest-lint=nix --require-tag ci-pool-tags=nix .gitlab-ci.yml
 
 # Scrubbed one-way GitHub mirror (GetBusbar public org only, fail-closed; OpenBao ci-kv role github-mirror / github-mirror-tag).
 mirror:

@@ -198,7 +198,8 @@ def check_hash($val; $where):
   elif ($val | type) == "array" then
     if ($val | length) == 0 then "hash\($where) must not be empty"
     else
-      $val[] | if is_sha256 then empty else "hash\($where) must be a 64-char lowercase hex sha256: \(. | display)" end
+      (if ($val | length) != ($val | unique | length) then "duplicate hash\($where)" else empty end),
+      ($val[] | if is_sha256 then empty else "hash\($where) must be a 64-char lowercase hex sha256: \(. | display)" end)
     end
   else
     "hash\($where) must be a 64-char lowercase hex sha256 string or array"
@@ -286,9 +287,11 @@ def is_wrong_arch_download($where):
       test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[3-6]86|x86(?![_-]?64)|win32|thumb[a-z0-9]*|armv[0-9]+[a-z0-9]*|arm32|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*)(?:[-_.]|$)")
     elif ($where | test("32bit")) then
       test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|win64|aarch64|arm[a-z0-9]*|thumb[a-z0-9]*|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*)(?:[-_.]|$)")
-    else
-      # 64bit and top-level/root downloads must not target ARM/Thumb/RISC-V/32-bit x86.
+    elif ($where | test("64bit")) then
       test("(?i)(?:^|[-_.])(?:aarch64|arm[a-z0-9]*|thumb[a-z0-9]*|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*|i[3-6]86|x86(?![_-]?64)|win32)(?:[-_.]|$)")
+    else
+      # Root/top-level downloads apply to every architecture, so explicit arch assets belong under architecture.
+      test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|win64|aarch64|arm[a-z0-9]*|thumb[a-z0-9]*|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*|i[3-6]86|x86(?![_-]?64)|win32)(?:[-_.]|$)")
     end
   );
 def check_bin_shims($names; $where):
@@ -615,7 +618,7 @@ def is_jsonpath:
   "(?:\\.\\.)?\\[ *\\?\\( *\($condition)(?: *(?:&&|\\|\\|) *\($condition))* *\\) *\\]" as $filter |
   is_nonempty_str and (test("[\\x00-\\x1f\\x7f]") | not) and
   (try (
-    test("\\A(?:\\$|\($property)|\\*|(?=\\[))(?:\($step)|\($filter))*\\z") and
+    test("\\A\\$(?:\($step)|\($filter))+\\z") and
     # Scan whole literals so their contents are never mistaken for selectors.
     all(scan("\($quoted)|/(\($pattern))/([imsx]*)|\\[ *(\($numeric)) *\\]");
       if .[0] != null then .[1] as $flags | .[0] | is_jsonpath_regex($flags)
@@ -672,7 +675,7 @@ def github_repo_url:
 def github_shorthand_repo_url:
   type == "string" and test("\\Ahttps://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z");
 def github_api_url:
-  is_https_url and test("\\Ahttps://api\\.github\\.com/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?\\z"; "i");
+  is_https_url and test("\\Ahttps://api\\.github\\.com/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/latest\\z"; "i");
 def github_checkver_regex: "(?:v|V)?([0-9.-]+)";
 def check_checkver:
   if has("checkver") then
@@ -873,20 +876,24 @@ def check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope):
     ($urls[$i] | download_filename | select(. != $name) |
       "direct download destination filename\($scope) must be invariant: \(. | display)")
   );
-def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $current; $where):
+def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $current; $where; $check_urls):
   [$url | download_urls] as $urls |
   select(($urls | length) <= max_url_count and all($urls[]; is_https_url and length <= max_url_length)) |
   " under \($where)" as $scope |
-  ([($urls[] | strings | select(is_https_url) | url_embedded_versions("")[] |
-      "url\($scope) contains hardcoded version \(. | display)"),
-    (($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
-    ($expanded[] | select(has_unresolved_placeholder) |
-      "url\($scope) contains an unresolved placeholder after expansion: \(. | display)"),
-    check_url($expanded; $scope),
-    ($expanded | check_cache_filename($sample.version; $scope)),
+  (($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
+  [
+    (if $check_urls then
+      ($urls[] | strings | select(is_https_url) | url_embedded_versions("")[] |
+        "url\($scope) contains hardcoded version \(. | display)"),
+      ($expanded[] | select(has_unresolved_placeholder) |
+        "url\($scope) contains an unresolved placeholder after expansion: \(. | display)"),
+      check_url($expanded; $scope),
+      ($expanded | check_cache_filename($sample.version; $scope)),
+      check_url_version($urls | map(gsub("\\$version(?=[A-Za-z])"; "VERSION") | expand_update_template($sample)); $sample.version; $scope)
+     else empty end),
     check_download_contents($expanded; $bin; $extract_dir; $scope),
-    check_url_version($urls | map(gsub("\\$version(?=[A-Za-z])"; "VERSION") | expand_update_template($sample)); $sample.version; $scope),
-    check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope))]) | unique[];
+    check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope)
+  ]) | unique[];
 def has_custom_checkver_capture($captures):
   . as $template |
   any($captures | keys_unsorted[]; . as $key | $template | contains("$" + $key)) or
@@ -897,7 +904,7 @@ def check_update_fields($where; $target; $root; $root_update; $captures; $curren
   (if has("url") then
     check_url(.url; " under \($where)"),
     check_update_downloads(.url; $manifest_url // $root.url; $target.bin // $root.bin;
-      $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $captures; $current; $where),
+      $root_update.extract_dir // .extract_dir // $target.extract_dir // $root.extract_dir; $captures; $current; $where; true),
     (.url | if type == "array" then .[] else . end |
       select(is_https_url and ((split("#")[0] | contains("$version")) | not)) |
       "url under \($where) must contain the $version placeholder"),
@@ -962,7 +969,7 @@ def check_autoupdate:
         .key as $arch | .value | objects |
         check_update_downloads($update.url; .url // $manifest.url; .bin // $manifest.bin;
           $update.extract_dir // (($update.architecture | objects)[$arch] | objects | .extract_dir) // .extract_dir // $manifest.extract_dir;
-          $captures; $manifest.version; "autoupdate.architecture.\($arch)")),
+          $captures; $manifest.version; "autoupdate.architecture.\($arch)"; false)),
       (if has("extract_dir") and any($manifest.architecture | objects | .[] | objects; has("extract_dir")) then
         "extract_dir under autoupdate conflicts with a manifest architecture extract_dir override"
        else empty end),
@@ -1033,14 +1040,35 @@ def check_architecture:
           if type != "object" then "architecture.\($arch) must be an object"
           else
             unknown_fields(["url", "hash", "bin", "extract_dir"]; "architecture." + $arch),
-            (if .url != null and .hash == null and $root.url != null and ([.url | download_urls] != [$root.url | download_urls]) then
+            (if has("url") and .url == null then "url\($where) must not be null" else empty end),
+            (if has("hash") and .hash == null then "hash\($where) must not be null" else empty end),
+            (if .url != null and .hash == null and ($root | has("url")) and $root.url != null and ([.url | download_urls] != [$root.url | download_urls]) then
                "missing hash\($where): architecture url overrides root url and cannot inherit root hash"
              else empty end),
-            (if .hash != null and .url == null and $root.hash != null and ([.hash | download_urls] != [$root.hash | download_urls]) then
+            (if .hash != null and .url == null and ($root | has("hash")) and $root.hash != null and ([.hash | download_urls] != [$root.hash | download_urls]) then
                "missing url\($where): architecture hash overrides root hash without overriding root url"
              else empty end),
-            check_url_hash_pair({url: (if .url == null then $root.url else .url end),
-                                 hash: (if .hash == null then $root.hash else .hash end)}; $where; $root.version),
+            (if has("url") then
+               if .url != null and .url != "" then
+                 check_url(.url; $where),
+                 (.url | check_cache_filename($root.version; $where))
+               elif .url == "" then "missing url\($where)"
+               else empty end
+             elif ($root | has("url")) and ($root.url != null) and ($root.url != "") then empty
+             else "missing url\($where)" end),
+            (if has("hash") then
+               if .hash != null and .hash != "" then check_hash(.hash; $where)
+               elif .hash == "" then "missing hash\($where)"
+               else empty end
+             elif ($root | has("hash")) and ($root.hash != null) and ($root.hash != "") then empty
+             else "missing hash\($where)" end),
+            ((if has("url") then .url else $root.url end) as $eff_url |
+             (if has("hash") then .hash else $root.hash end) as $eff_hash |
+             if ((($eff_url | type) == "string") or (($eff_url | type) == "array"))
+                and ((($eff_hash | type) == "string") or (($eff_hash | type) == "array"))
+                and (($eff_url | download_count) != ($eff_hash | download_count)) then
+               "url and hash counts do not match\($where)"
+             else empty end),
             check_extract_field(.; "extract_dir"; $where; "\\A[A-Za-z0-9._-]+\\z"),
             check_download_contents(.url // $root.url; .bin // $root.bin;
                                     .extract_dir // $root.extract_dir; $where),
@@ -1104,8 +1132,11 @@ def check_manifest:
     .notes |
     if type == "string" then
       if has_terminal_controls then "notes contains disallowed control characters" else empty end
-    elif type == "array" and all(.[]; type == "string") then
-      if any(.[]; has_terminal_controls) then "notes contains disallowed control characters" else empty end
+    elif type == "array" then
+      if length == 0 then "notes array must not be empty"
+      elif all(.[]; type == "string") | not then "notes must be a string or array of strings"
+      elif any(.[]; has_terminal_controls) then "notes contains disallowed control characters"
+      else empty end
     else "notes must be a string or array of strings" end
   else empty end),
   check_checkver,
