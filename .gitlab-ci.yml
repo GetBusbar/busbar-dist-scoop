@@ -17,7 +17,7 @@ stages: [check]
 manifest-lint:
   timeout: 3h
   stage: check
-  tags: ["nix"]
+  tags: ["native"]
   interruptible: true
   variables: {GIT_DEPTH: "1"}
   before_script:
@@ -29,17 +29,17 @@ manifest-lint:
     - for script in scripts/*.sh tests/run.sh; do sh -n "$script" || exit 1; done
     - sh tests/run.sh
     - sh scripts/lint-manifests.sh bucket
-    - sh scripts/check-ci-policy.sh --require-tag manifest-lint=nix --require-tag ci-pool-tags=nix .gitlab-ci.yml
+    - sh scripts/check-ci-policy.sh --require-tag manifest-lint=native --require-tag ci-pool-tags=native .gitlab-ci.yml
 
 # Verify CI runner tags stay on clean base classes (retired -protected tags and BUSBAR_POOL_SUFFIX are refused).
 ci-pool-tags:
   timeout: 3h
   stage: check
-  tags: ["nix"]
+  tags: ["native"]
   interruptible: true
   script:
-    - uname -sm  # record the actual OS and architecture for the Unix rollout
-    - sh scripts/check-ci-policy.sh --require-tag manifest-lint=nix --require-tag ci-pool-tags=nix .gitlab-ci.yml
+    - uname -sm
+    - sh scripts/check-ci-policy.sh --require-tag manifest-lint=native --require-tag ci-pool-tags=native .gitlab-ci.yml
 
 # Scrubbed one-way GitHub mirror (GetBusbar public org only, fail-closed; OpenBao ci-kv role github-mirror / github-mirror-tag).
 mirror:
