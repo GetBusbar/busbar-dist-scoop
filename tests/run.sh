@@ -2144,14 +2144,14 @@ accept github-api-jsonpath release-full '
 reject github-api-bare-repo release-full '
   .checkver = {github: "https://api.github.com/repos/GetBusbar/busbar", jsonpath: "$.tag_name"}
 ' "checkver.github must be a GitHub repository or repository API URL"
-sed 's/^  tags: \["nix"\]$/  tags: ["nix"] # Unix runner/' "$root/.gitlab-ci.yml" > "$work/commented-tags.yml" || exit 1
-if ! out=$(sh "$policy" --require-tag manifest-lint=nix --require-tag ci-pool-tags=nix "$work/commented-tags.yml" 2>&1); then
+sed 's/^  tags: \["native"\]$/  tags: ["native"] # native runner/' "$root/.gitlab-ci.yml" > "$work/commented-tags.yml" || exit 1
+if ! out=$(sh "$policy" --require-tag manifest-lint=native --require-tag ci-pool-tags=native "$work/commented-tags.yml" 2>&1); then
   echo "FAIL: CI policy must accept commented runner tags: $out"
   fail=1
 fi
-sed 's/^  tags: \["nix"\]$/  tags: ["native"]/' "$root/.gitlab-ci.yml" > "$work/wrong-runner-tag.yml" || exit 1
-if out=$(sh "$policy" --require-tag manifest-lint=nix "$work/wrong-runner-tag.yml" 2>&1) ||
-  ! printf '%s\n' "$out" | grep -Fq "manifest-lint requires runner tag nix"; then
+sed 's/^  tags: \["native"\]$/  tags: ["nix"]/' "$root/.gitlab-ci.yml" > "$work/wrong-runner-tag.yml" || exit 1
+if out=$(sh "$policy" --require-tag manifest-lint=native "$work/wrong-runner-tag.yml" 2>&1) ||
+  ! printf '%s\n' "$out" | grep -Fq "manifest-lint requires runner tag native"; then
   echo "FAIL: CI policy must refuse wrong runner tag ($out)"
   fail=1
 fi
