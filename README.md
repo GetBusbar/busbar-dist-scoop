@@ -1,86 +1,92 @@
-# busbar-dist-scoop
+# Busbar for Scoop
 
-This is the Scoop bucket for [Busbar](https://github.com/GetBusbar/busbar), a single-binary LLM gateway. It installs the Busbar 1.6.0 Windows x86_64 release. It is not linked into the default Busbar 1.6.0 distribution. It is a separate public install channel for the released binary.
+This bucket installs [Busbar](https://github.com/GetBusbar/busbar) on Windows x86_64. **The bucket is empty until the first release publishes its manifests.** Each package becomes available only when its own verified Windows ZIP and manifest are published. Check the [release downloads](https://github.com/GetBusbar/busbar/releases) for available builds.
 
-| | |
-|---|---|
-| **Kind** | Scoop bucket (Windows package distribution) |
-| **Package** | `busbar` |
-| **Busbar** | 1.6.0 |
-| **Platform** | Windows x86_64 |
-| **License** | Apache-2.0 |
-
-[Busbar](https://github.com/GetBusbar/busbar) · [Plugin Guide](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md) · [Security Policy](SECURITY.md)
+| Package | What to choose |
+| --- | --- |
+| `busbar` (`default`) | All-in-one gateway with bundled plugins, about 40 MB. Recommended for 99% of users. |
+| `busbar-lite` (`lite`) | Minimal engine, about 25 MB. Supply individual signed plugins in `plugins/`. |
+| `busbar-migrate` | Standalone tool to migrate a 1.5.5 configuration to 1.6.0 or restore the original. |
 
 ## Install
 
-> **Available from Busbar 1.6.0:** `bucket/busbar.json` is generated and published when Busbar 1.6.0 ships via `busbar-release publish latest`. Until that release publishes, `scoop install busbar` will report no manifest in the bucket; download the Windows release archive directly from the [releases page](https://github.com/GetBusbar/busbar/releases).
+Add the bucket once. Search it to see which packages have been published.
 
 ```powershell
 scoop bucket add busbar https://github.com/GetBusbar/busbar-dist-scoop
-scoop install busbar
+scoop update
+scoop search busbar
+```
 
+For the default distribution, run
+
+```powershell
+scoop install busbar/busbar
 busbar --version
 ```
 
-The manifest installs the Windows x86_64 ZIP from `https://getbusbar.com/download/`.
+## Run Lite with individual plugins
+
+When the Lite manifest is available, run these commands from the working directory you will use to start the gateway.
+
+```powershell
+scoop install busbar/busbar-lite
+busbar-lite --version
+New-Item -ItemType Directory -Force .\plugins
+```
+
+Lite reports `linked=0` on the distribution line. Download signed Windows x86_64 plugin tarballs compatible with your engine version, including the planes and transports your configuration needs. Drop each `.tar.gz` into `.\plugins\` **without unpacking it**. Keep the directory outside Scoop's versioned installation directory.
+
+Merge the following into `config.yaml`. Busbar resolves a relative `dir` from the gateway's working directory. Use an absolute path if your service starts elsewhere.
+
+```yaml
+plugins:
+  enabled: true
+  dir: plugins
+```
+
+```powershell
+busbar-lite --list-plugins --config .\config.yaml
+busbar-lite --validate --config .\config.yaml
+busbar-lite --config .\config.yaml
+```
+
+Keep signature checks enabled. Restart after changing the plugin set. See the [Plugin Guide](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md) for trust and configuration details.
+
+## Upgrade from 1.5.5 to 1.6.0
+
+Read the [upgrade guide](https://github.com/GetBusbar/busbar/blob/main/docs/migration-1.6.md). Confirm that your chosen packages are available, stop all 1.5.5 processes and back up your configuration directory and store. Before starting 1.6.0, run the standalone migrator on the actual configuration file.
+
+```powershell
+scoop install busbar/busbar-migrate
+busbar-migrate --version
+busbar-migrate .\config.yaml
+```
+
+The tool edits the file in place. Keep the recovery key and `config.yaml.1.5.5` together. To roll back the configuration, stop the gateway and run `busbar-migrate --restore .\config.yaml`. Follow the upgrade guide for store recovery and restarting the old gateway.
+
+For a previous manual installation, install the gateway through Scoop and check `Get-Command busbar` to confirm which copy Windows selects. For an existing Scoop installation, run `scoop update` and `scoop update busbar`. Validate with `busbar --validate --config .\config.yaml` before restarting. Use `scoop update busbar-lite` or `scoop update busbar-migrate` for those packages.
 
 ## Verifying the download
 
-Windows binaries are not code-signed. Each release ships a `SHA256SUMS` file signed with cosign, and you can use it to check the ZIP yourself:
-
-1. Verify the cosign signature on the release's `SHA256SUMS` by following [Verify it yourself](https://getbusbar.com/docs/deploy/binary/#verify-it-yourself).
-2. Hash the downloaded ZIP and compare the result with the `SHA256SUMS` entry for that exact asset name:
-
-   ```powershell
-   Get-FileHash .\<busbar-windows-zip> -Algorithm SHA256
-   ```
-
-The manifest's `hash` is the SHA-256 of the ZIP, taken from that same `SHA256SUMS` file. Scoop checks the downloaded ZIP against it at install time.
-
-### Publishing guarantees
-
-Every manifest update to `bucket/busbar.json` meets these conditions in `busbar-release publish latest` before it is published to this bucket (this repository's own CI lints the manifest JSON structure and hash policy rather than running `cosign`):
-
-- The cosign signature on the release's `SHA256SUMS` is checked by `busbar-release` before the manifest is generated and pushed.
-- The manifest `hash` comes from the `SHA256SUMS` entry that matches the exact asset name of the Windows ZIP.
-
-## Upgrading
-
-### From 1.5.5 to 1.6.0
-
-Refresh the bucket, then confirm that Scoop offers 1.6.0 as the update:
+Windows executables are not code-signed. Scoop checks the SHA-256 of each ZIP at install time. To verify it independently, follow [Verify it yourself](https://getbusbar.com/docs/deploy/binary/#verify-it-yourself) to confirm the release key and verify the cosign signature and timestamp on `SHA256SUMS`. Compare the hash of your downloaded ZIP with the entry for its exact filename. For the default gateway, run
 
 ```powershell
-scoop update
-scoop info busbar
+Get-FileHash .\busbar-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 ```
 
-`scoop info` shows the version under `Version`; when the bucket has a newer manifest, that line appends `(Update to <version> available)`, e.g. `Version : 1.5.5 (Update to 1.6.0 available)`. Check that line:
+## Publishing manifests
 
-- If it shows `(Update to 1.6.0 available)`, the bucket has 1.6.0. Upgrade:
+The current `busbar-release publish latest` writer targets `bucket/busbar.json`. Lite and Migrate require their own ZIPs and separate manifests. Keep `bucket/` free of placeholders. After cosign and owner approval checks, stage the manifests in a new directory with
 
-  ```powershell
-  scoop update busbar
-  busbar --version
-  ```
-
-- If there is no update line and `Version` is `1.5.5`, the bucket you added does not have 1.6.0 yet. `scoop update busbar` will leave the install at 1.5.5. Run `scoop bucket list` and check that the `busbar` bucket points to `https://github.com/GetBusbar/busbar-dist-scoop`.
-
-### Routine updates
-
-```powershell
-scoop update busbar
+```sh
+perl scripts/render-release.pl "$TAG" "$SUMS" "$APPROVED_DIGEST" "$STAGE"
+sh scripts/lint-manifests.sh --release --require-manifests "$STAGE"
 ```
 
-## Repository layout
+Supply the stable tag, the verified `SHA256SUMS` and the digest of that manifest from the verified owner-signed release handoff. Never derive the approval digest from an untrusted download. The versioned SBOM identifies the tag. The renderer requires all three packages by default. Append explicit names such as `busbar` to stage a subset. Publish the selected files together in `bucket/`, including the default gateway.
 
-| Path | Contents |
-|---|---|
-| `bucket/` | Bucket directory. The published bucket contains the generated manifest `bucket/busbar.json`. It is produced at release time and is not maintained by hand. |
-| `scripts/lint-manifests.sh`, `scripts/lint-manifest.jq`, `scripts/check-strict-json.jq` | Manifest linting and strict-JSON validation |
-| `tests/run.sh`, `tests/fixtures/` | Lint test suite with valid and invalid manifest fixtures |
-| `SECURITY.md` | How to report security issues |
+Each `<package>.json` must pin the exact `<package>-x86_64-pc-windows-msvc.zip` from `https://getbusbar.com/download/busbar/v<version>/`, expose `<package>.exe` at the ZIP root, and update against the same package and versioned checksum list. Release lint checks those bindings, distinct package digests and matching versions. Signature verification belongs to the release pipeline.
 
 ## Manifest lint rules
 
@@ -103,12 +109,13 @@ Run the lint test suite against the fixtures:
 
 ```sh
 sh tests/run.sh
+sh tests/render-release.sh
 ```
 
 Lint the manifests in the bucket:
 
 ```sh
-sh scripts/lint-manifests.sh
+sh scripts/lint-manifests.sh --release bucket
 ```
 
 ## Security

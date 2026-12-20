@@ -1113,7 +1113,29 @@ def check_conflicting_url_hashes:
   ] | group_by(.url)[] | select(([.[].hash] | unique | length) > 1) |
     "conflicting sha256 hashes for download url: \(.[0].url | display)";
 
+# The three engine packages share a release channel but never an executable
+# or an archive. Check both the install and the pinned-version update path.
+def check_release_package:
+  ($file | split("/") | last | rtrimstr(".json")) as $name |
+  select($name == "busbar-lite" or $name == "busbar-migrate" or
+         ($name == "busbar" and $ARGS.named.release == "1")) |
+  "https://getbusbar.com/download/busbar" as $base |
+  "\($name)-x86_64-pc-windows-msvc.zip" as $asset |
+  (if (.version | strings | test("\\A(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}\\z") | not) then
+     "expected a stable release version"
+   elif (.version | strings | test("\\A(?:0\\.|1\\.[0-5]\\.)")) then
+     "Busbar packages require 1.6.0 or later" else empty end),
+  (if .bin != "\($name).exe" or has("extract_dir") or has("url") or has("hash") or
+      .architecture != {"64bit": {url: "\($base)/v\(.version)/\($asset)", hash: .architecture["64bit"].hash}} or
+      (.architecture["64bit"].hash | is_sha256 | not) then
+     "expected \($name).exe and its exact Windows x86_64 release ZIP" else empty end),
+  (if .checkver != {url: "\($base)/latest.json", jsonpath: "$.version"} or
+      .autoupdate != {architecture: {"64bit": {url: "\($base)/v$version/\($asset)"}},
+                      hash: {url: "\($base)/v$version/SHA256SUMS"}} then
+     "expected \($name) update URL and matching versioned SHA256SUMS" else empty end);
+
 def check_manifest:
+  check_release_package,
   unknown_fields(["version", "description", "homepage", "license", "url", "hash", "bin",
                   "extract_dir", "architecture", "checkver", "autoupdate", "notes"]; "manifest"),
   (if .version == null or .version == "" then "missing version"
