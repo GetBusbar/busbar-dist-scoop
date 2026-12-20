@@ -5,21 +5,33 @@ set -eu
 require_tags=
 while [ "$#" -gt 0 ]; do
   case $1 in
-    --require-tag)
-      [ "$#" -ge 2 ] || { echo "check-ci-policy: --require-tag requires <job>=<tag>" >&2; exit 2; }
+    --require-tag|--require-tag=*)
+      if [ "$1" = --require-tag ]; then
+        [ "$#" -ge 2 ] || { echo "check-ci-policy: --require-tag requires <job>=<tag>" >&2; exit 2; }
+        shift
+        spec=$1
+      else
+        spec=${1#--require-tag=}
+      fi
+      case $spec in
+        *'
+'*|=*|*=|*'='*'='*) echo "check-ci-policy: invalid --require-tag specification" >&2; exit 2 ;;
+        ?*=?*) ;;
+        *) echo "check-ci-policy: --require-tag requires <job>=<tag>" >&2; exit 2 ;;
+      esac
       require_tags=${require_tags:+$require_tags
-}$2
-      shift 2 ;;
-    --require-tag=*)
-      require_tags=${require_tags:+$require_tags
-}${1#--require-tag=}
+}$spec
       shift ;;
     --) shift; break ;;
     -*) echo "check-ci-policy: unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
 done
-file=${1:-.gitlab-ci.yml}
+if [ "$#" -gt 1 ] || [ -z "${1-.gitlab-ci.yml}" ]; then
+  echo "check-ci-policy: expected at most one nonempty CI file argument" >&2
+  exit 2
+fi
+file=${1-.gitlab-ci.yml}
 case $file in /*) ;; *) file=./$file ;; esac
 REQ_TAGS="$require_tags" LC_ALL=C awk '
   function trim(s) {
