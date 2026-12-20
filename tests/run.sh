@@ -1028,6 +1028,19 @@ reject update-hash-fragment-only release-full '.autoupdate.hash.url = "#/SHA256S
 
 policy="$root/scripts/check-ci-policy.sh"
 ci="$root/tests/fixtures/ci"
+expect_policy_usage_error() {
+  status=0
+  sh "$policy" "$@" > "$work/policy-usage.log" 2>&1 || status=$?
+  if [ "$status" -ne 2 ]; then
+    echo "FAIL: expected CI policy usage error for $* (got $status)"
+    fail=1
+  fi
+}
+expect_policy_usage_error --require-tag= "$ci/allowed-tags.yml"
+expect_policy_usage_error --require-tag "" "$ci/allowed-tags.yml"
+expect_policy_usage_error "$ci/allowed-tags.yml" "$ci/held-mirror.yml"
+expect_policy_usage_error ""
+
 { printf '\357\273\277' && cat "$ci/allowed-tags.yml"; } > "$work/allowed-tags-bom.yml" || exit 1
 sed 's/^workflow:/workflow :/' "$ci/allowed-tags.yml" > "$work/allowed-tags-spaced-workflow.yml" || exit 1
 for config in "$root/.gitlab-ci.yml" "$ci/held-mirror.yml" "$ci/allowed-tags.yml" "$work/allowed-tags-bom.yml" "$work/allowed-tags-spaced-workflow.yml"; do
@@ -2155,6 +2168,25 @@ if out=$(sh "$policy" --require-tag manifest-lint=native "$work/wrong-runner-tag
   echo "FAIL: CI policy must refuse wrong runner tag ($out)"
   fail=1
 fi
+
+# Only the job's own, unique tags list can satisfy --require-tag.
+awk '{print} /^manifest-lint:$/ {print "  \"tags\": [native]"}' \
+  "$work/wrong-runner-tag.yml" > "$work/duplicate-tags.yml" || exit 1
+cp "$root/.gitlab-ci.yml" "$work/duplicate-job.yml" || exit 1
+cat >> "$work/duplicate-job.yml" <<'EOF_YAML'
+"manifest-lint":
+  timeout: 3h
+  tags: [nix]
+  script: echo replaced
+EOF_YAML
+awk '{print} /^manifest-lint:$/ {print "  nested:\n    tags: [native]"}' \
+  "$work/wrong-runner-tag.yml" > "$work/nested-tags.yml" || exit 1
+for fixture in duplicate-tags duplicate-job nested-tags; do
+  if out=$(sh "$policy" --require-tag manifest-lint=native "$work/$fixture.yml" 2>&1); then
+    echo "FAIL: $fixture satisfied the required runner tag ($out)"
+    fail=1
+  fi
+done
 
 expect_lint_output 1 "FAIL: bucket directory argument must not be empty" sh "$lint" --require-manifests ""
 expect_lint_output 1 "FAIL: REQUIRE_MANIFESTS must be 0 or 1" env REQUIRE_MANIFESTS=2 sh "$lint" "$valid"

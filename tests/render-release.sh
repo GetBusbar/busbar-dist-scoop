@@ -43,6 +43,9 @@ bad_package() {
   cp "$tmp/original/$1.json" "$tmp/bucket/$1.json"
 }
 cp -R "$tmp/bucket" "$tmp/original"
+bad_package busbar '.architecture = "64bit"' "architecture must be a non-empty object"
+bad_package busbar-lite '.architecture["64bit"] = []' "architecture.64bit must be an object"
+bad_package busbar-migrate '.version = 9' "expected a stable release version"
 bad_package busbar-lite '.bin = "busbar.exe"' "expected busbar-lite.exe"
 bad_package busbar-migrate '.architecture["64bit"].url |= sub("-migrate"; "")' "expected busbar-migrate.exe"
 bad_package busbar '.autoupdate.architecture["64bit"].url |= sub("busbar-x"; "busbar-lite-x")' "expected busbar update URL"

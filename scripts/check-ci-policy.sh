@@ -5,21 +5,33 @@ set -eu
 require_tags=
 while [ "$#" -gt 0 ]; do
   case $1 in
-    --require-tag)
-      [ "$#" -ge 2 ] || { echo "check-ci-policy: --require-tag requires <job>=<tag>" >&2; exit 2; }
+    --require-tag|--require-tag=*)
+      if [ "$1" = --require-tag ]; then
+        [ "$#" -ge 2 ] || { echo "check-ci-policy: --require-tag requires <job>=<tag>" >&2; exit 2; }
+        shift
+        spec=$1
+      else
+        spec=${1#--require-tag=}
+      fi
+      case $spec in
+        *'
+'*|=*|*=|*'='*'='*) echo "check-ci-policy: invalid --require-tag specification" >&2; exit 2 ;;
+        ?*=?*) ;;
+        *) echo "check-ci-policy: --require-tag requires <job>=<tag>" >&2; exit 2 ;;
+      esac
       require_tags=${require_tags:+$require_tags
-}$2
-      shift 2 ;;
-    --require-tag=*)
-      require_tags=${require_tags:+$require_tags
-}${1#--require-tag=}
+}$spec
       shift ;;
     --) shift; break ;;
     -*) echo "check-ci-policy: unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
 done
-file=${1:-.gitlab-ci.yml}
+if [ "$#" -gt 1 ] || [ -z "${1-.gitlab-ci.yml}" ]; then
+  echo "check-ci-policy: expected at most one nonempty CI file argument" >&2
+  exit 2
+fi
+file=${1-.gitlab-ci.yml}
 case $file in /*) ;; *) file=./$file ;; esac
 REQ_TAGS="$require_tags" LC_ALL=C awk '
   function trim(s) {
@@ -239,7 +251,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       return
     }
     s = unquote(s)
-    if (tag_list && job_name != "") job_tag_seen[job_name, s] = 1
+    if (tag_list && job_name != "" && tag_indent == job_indent) job_tag_seen[job_name, s] = 1
     if (s ~ /-protected$/)
       report(line, "retired protected runner tag " s)
     else if (s !~ /^[A-Za-z0-9_.-]+$/)
@@ -543,6 +555,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       if (key !~ reserved && key !~ /^\./) {
         job_line = NR
         job_name = key
+        if (key in job_start_line) report(NR, "duplicate job definition: " key)
         job_start_line[key] = NR
       }
       if (key == "variables") {
@@ -627,7 +640,10 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
         job_timeout = 1
     }
     is_tags = indent && key == "tags" && !in_variables && !in_matrix
-    if (is_tags && job_property) job_tags = 1
+    if (is_tags && job_property) {
+      if (job_tags) report(NR, "duplicate tags key for job " job_name)
+      job_tags = 1
+    }
     if (is_tags || name != "") {
       if (name != "") track_anchor(name)
       tag_line = NR

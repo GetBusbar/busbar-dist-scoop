@@ -1121,13 +1121,14 @@ def check_release_package:
          ($name == "busbar" and $ARGS.named.release == "1")) |
   "https://getbusbar.com/download/busbar" as $base |
   "\($name)-x86_64-pc-windows-msvc.zip" as $asset |
-  (if (.version | strings | test("\\A(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}\\z") | not) then
+  (.architecture | (objects | .["64bit"] | objects | .hash) // null) as $digest |
+  (if (.version | type != "string") or (.version | test("\\A(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}\\z") | not) then
      "expected a stable release version"
-   elif (.version | strings | test("\\A(?:0\\.|1\\.[0-5]\\.)")) then
+   elif (.version | test("\\A(?:0\\.|1\\.[0-5]\\.)")) then
      "Busbar packages require 1.6.0 or later" else empty end),
   (if .bin != "\($name).exe" or has("extract_dir") or has("url") or has("hash") or
-      .architecture != {"64bit": {url: "\($base)/v\(.version)/\($asset)", hash: .architecture["64bit"].hash}} or
-      (.architecture["64bit"].hash | is_sha256 | not) then
+      .architecture != {"64bit": {url: "\($base)/v\(.version)/\($asset)", hash: $digest}} or
+      ($digest | is_sha256 | not) then
      "expected \($name).exe and its exact Windows x86_64 release ZIP" else empty end),
   (if .checkver != {url: "\($base)/latest.json", jsonpath: "$.version"} or
       .autoupdate != {architecture: {"64bit": {url: "\($base)/v$version/\($asset)"}},
