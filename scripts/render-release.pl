@@ -88,36 +88,17 @@ for my $name (@packages) {
     } elsif ($name eq 'busbar-lite') {
         $base = $engine_base;
         $pkg_hashes = $hashes;
-        if (exists $hashes->{'busbar-x86_64-pc-windows-msvc-lite.exe'}) {
-            $asset = 'busbar-x86_64-pc-windows-msvc-lite.exe';
-            $update_asset = $asset;
-            $bin = [['busbar-x86_64-pc-windows-msvc-lite.exe', 'busbar-lite']];
-        } else {
-            $asset = 'busbar-lite-x86_64-pc-windows-msvc.zip';
-            $update_asset = $asset;
-            $bin = 'busbar-lite.exe';
-        }
+        $asset = 'busbar-x86_64-pc-windows-msvc-lite.exe';
+        $update_asset = $asset;
+        $bin = [['busbar-x86_64-pc-windows-msvc-lite.exe', 'busbar-lite']];
     } elsif ($name eq 'busbar-migrate') {
-        my $canonical_asset = "busbar-migrate-$version-x86_64-pc-windows-msvc.zip";
-        if (defined $migrate_hashes) {
-            $base = $migrate_base;
-            $asset = $canonical_asset;
-            $update_asset = 'busbar-migrate-$version-x86_64-pc-windows-msvc.zip';
-            $bin = 'busbar-migrate.exe';
-            $pkg_hashes = $migrate_hashes;
-        } elsif (exists $hashes->{$canonical_asset}) {
-            $base = $migrate_base;
-            $asset = $canonical_asset;
-            $update_asset = 'busbar-migrate-$version-x86_64-pc-windows-msvc.zip';
-            $bin = 'busbar-migrate.exe';
-            $pkg_hashes = $hashes;
-        } else {
-            $base = $engine_base;
-            $asset = 'busbar-migrate-x86_64-pc-windows-msvc.zip';
-            $update_asset = $asset;
-            $bin = 'busbar-migrate.exe';
-            $pkg_hashes = $hashes;
-        }
+        defined $migrate_hashes
+            or die "busbar-migrate requires --migrate-sums and --migrate-digest\n";
+        $base = $migrate_base;
+        $asset = "busbar-migrate-$version-x86_64-pc-windows-msvc.zip";
+        $update_asset = 'busbar-migrate-$version-x86_64-pc-windows-msvc.zip';
+        $bin = 'busbar-migrate.exe';
+        $pkg_hashes = $migrate_hashes;
     }
     my $hash = $pkg_hashes->{$asset} // die "missing $asset\n";
     !$used{$hash}++ or die "duplicate checksum for $asset\n";

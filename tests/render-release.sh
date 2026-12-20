@@ -2,95 +2,99 @@
 set -eu
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/render-release.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-# Test-only release, with distinct digests computed from the asset names.
-perl -MDigest::SHA=sha256_hex -e '
-  for my $file ("busbar-v9.8.7.cdx.json", map { "$_-x86_64-pc-windows-msvc.zip" }
-                qw(busbar-migrate busbar-lite busbar)) {
-    print sha256_hex($file), "  $file\n";
-  }
-' > "$tmp/good"
-cp "$tmp/good" "$tmp/sums"
-render() {
-  perl scripts/render-release.pl "$1" "$tmp/sums" "${2:-$(shasum -a 256 "$tmp/sums" | awk '{print $1}')}" "$tmp/bucket"
-}
-reject_render() {
-  if render "$@" > "$tmp/log" 2>&1 || [ -e "$tmp/bucket" ]; then
-    echo "FAIL: unsafe release accepted" >&2
-    exit 1
-  fi
-}
-reject_render v9.8.7 bad-digest
-reject_render v9.8.6
-reject_render v9.8.7-rc.1
-tail -1 "$tmp/good" >> "$tmp/sums"
-reject_render v9.8.7
-sed '/busbar-lite-/d' "$tmp/good" > "$tmp/sums"
-reject_render v9.8.7
-cp "$tmp/good" "$tmp/sums"
-render v9.8.7
-lint() { sh scripts/lint-manifests.sh --release --require-manifests "$tmp/bucket"; }
-lint
-for name in busbar busbar-lite busbar-migrate; do
-  expected=$(awk -v file="$name-x86_64-pc-windows-msvc.zip" '$2 == file {print $1}' "$tmp/sums")
-  jq -e --arg sha "$expected" '.architecture["64bit"].hash == $sha' "$tmp/bucket/$name.json" >/dev/null
-done
-bad_package() {
-  jq "$2" "$tmp/original/$1.json" > "$tmp/bucket/$1.json"
-  if lint > "$tmp/log" 2>&1 || ! grep -Fq "$3" "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-  fi
-  cp "$tmp/original/$1.json" "$tmp/bucket/$1.json"
-}
-cp -R "$tmp/bucket" "$tmp/original"
-bad_package busbar '.architecture = "64bit"' "architecture must be a non-empty object"
-bad_package busbar-lite '.architecture["64bit"] = []' "architecture.64bit must be an object"
-bad_package busbar-migrate '.version = 9' "expected a stable release version"
-bad_package busbar-lite '.bin = "busbar.exe"' "expected busbar-lite.exe"
-bad_package busbar-migrate '.architecture["64bit"].url |= sub("-migrate"; "")' "expected busbar-migrate.exe"
-bad_package busbar '.autoupdate.architecture["64bit"].url |= sub("busbar-x"; "busbar-lite-x")' "expected busbar update URL"
-bad_package busbar-lite '.version = "9.8.8" | .architecture["64bit"].url |= sub("9.8.7"; "9.8.8")' "versions must match"
-hash=$(jq -r '.architecture["64bit"].hash' "$tmp/bucket/busbar.json")
-bad_package busbar-migrate ".architecture[\"64bit\"].hash = \"$hash\"" "duplicate Busbar package checksum"
-echo "release rendering OK"
 
-# Canonical 1.6.0 contract: raw Windows desktop Lite executable from the engine
-# release, and standalone busbar-migrate ZIP from /download/busbar-migrate/v<version>/.
+digest_of() {
+  shasum -a 256 "$1" | awk '{print $1}'
+}
+
+# Canonical 1.6.0+ contract: engine release publishes default ZIP and raw Windows desktop Lite
+# executable; standalone busbar-migrate publishes its own tool release ZIP + SBOM.
 perl -MDigest::SHA=sha256_hex -e '
   for my $file (qw(busbar-v9.8.7.cdx.json busbar-x86_64-pc-windows-msvc.zip busbar-x86_64-pc-windows-msvc-lite.exe)) {
     print sha256_hex($file), "  $file\n";
   }
-' > "$tmp/engine.sums"
+' > "$tmp/engine.good"
+
 perl -MDigest::SHA=sha256_hex -e '
   for my $file (qw(busbar-migrate-9.8.7.cdx.json busbar-migrate-9.8.7-x86_64-pc-windows-msvc.zip)) {
     print sha256_hex($file), "  $file\n";
   }
-' > "$tmp/migrate.sums"
-engine_digest=$(shasum -a 256 "$tmp/engine.sums" | awk '{print $1}')
-migrate_digest=$(shasum -a 256 "$tmp/migrate.sums" | awk '{print $1}')
+' > "$tmp/migrate.good"
 
-# Fail-closed checks for standalone migrate inputs.
-if perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest bad-digest \
-    v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig" > "$tmp/log" 2>&1 || [ -e "$tmp/bad-mig" ]; then
-  echo "FAIL: unapproved migrate SHA256SUMS accepted" >&2
-  exit 1
-fi
-if perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
-    v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig2" > "$tmp/log" 2>&1 || [ -e "$tmp/bad-mig2" ]; then
-  echo "FAIL: --migrate-sums without --migrate-digest accepted" >&2
-  exit 1
-fi
-sed '/busbar-migrate-9\.8\.7\.cdx\.json/d' "$tmp/migrate.sums" > "$tmp/migrate-nosbom.sums"
-nosbom_digest=$(shasum -a 256 "$tmp/migrate-nosbom.sums" | awk '{print $1}')
-if perl scripts/render-release.pl --migrate-sums "$tmp/migrate-nosbom.sums" --migrate-digest "$nosbom_digest" \
-    v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig3" > "$tmp/log" 2>&1 || [ -e "$tmp/bad-mig3" ]; then
-  echo "FAIL: migrate SHA256SUMS without SBOM accepted" >&2
-  exit 1
-fi
+cp "$tmp/engine.good" "$tmp/engine.sums"
+cp "$tmp/migrate.good" "$tmp/migrate.sums"
+engine_digest=$(digest_of "$tmp/engine.sums")
+migrate_digest=$(digest_of "$tmp/migrate.sums")
 
+reject_cmd() {
+  out_dir=$1
+  shift
+  if "$@" > "$tmp/log" 2>&1 || [ -e "$out_dir" ]; then
+    echo "FAIL: unsafe release accepted: $*" >&2
+    cat "$tmp/log" >&2 || true
+    exit 1
+  fi
+}
+
+# Basic fail-closed checks on engine manifest, tag, and duplicates.
+reject_cmd "$tmp/bad-digest" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+  v9.8.7 "$tmp/engine.sums" bad-digest "$tmp/bad-digest"
+reject_cmd "$tmp/bad-sbom" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+  v9.8.6 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-sbom"
+reject_cmd "$tmp/bad-rc" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+  v9.8.7-rc.1 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-rc"
+reject_cmd "$tmp/bad-old" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+  v1.5.5 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-old"
+
+cp "$tmp/engine.good" "$tmp/engine-dup.sums"
+tail -1 "$tmp/engine.good" >> "$tmp/engine-dup.sums"
+reject_cmd "$tmp/bad-dup" perl scripts/render-release.pl v9.8.7 "$tmp/engine-dup.sums" "$(digest_of "$tmp/engine-dup.sums")" "$tmp/bad-dup" busbar
+
+# Fail closed: busbar-migrate must never render without --migrate-sums and --migrate-digest,
+# even when engine SHA256SUMS contains canonical versioned OR obsolete unversioned migrate ZIPs.
+reject_cmd "$tmp/bad-mig-missing" perl scripts/render-release.pl v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-missing"
+
+cp "$tmp/engine.good" "$tmp/engine-with-canonical-mig.sums"
+grep 'busbar-migrate-9\.8\.7-' "$tmp/migrate.good" >> "$tmp/engine-with-canonical-mig.sums"
+reject_cmd "$tmp/bad-mig-engine-canonical" perl scripts/render-release.pl v9.8.7 "$tmp/engine-with-canonical-mig.sums" \
+  "$(digest_of "$tmp/engine-with-canonical-mig.sums")" "$tmp/bad-mig-engine-canonical" busbar-migrate
+
+cp "$tmp/engine.good" "$tmp/engine-with-legacy-mig.sums"
+perl -MDigest::SHA=sha256_hex -e 'my $f = "busbar-migrate-x86_64-pc-windows-msvc.zip"; print sha256_hex($f), "  $f\n";' >> "$tmp/engine-with-legacy-mig.sums"
+reject_cmd "$tmp/bad-mig-engine-legacy" perl scripts/render-release.pl v9.8.7 "$tmp/engine-with-legacy-mig.sums" \
+  "$(digest_of "$tmp/engine-with-legacy-mig.sums")" "$tmp/bad-mig-engine-legacy" busbar-migrate
+
+reject_cmd "$tmp/bad-mig-digest" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest bad-digest \
+  v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-digest"
+reject_cmd "$tmp/bad-mig-pair" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
+  v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-pair"
+
+sed '/busbar-migrate-9\.8\.7\.cdx\.json/d' "$tmp/migrate.good" > "$tmp/migrate-nosbom.sums"
+reject_cmd "$tmp/bad-mig-nosbom" perl scripts/render-release.pl --migrate-sums "$tmp/migrate-nosbom.sums" \
+  --migrate-digest "$(digest_of "$tmp/migrate-nosbom.sums")" v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-nosbom"
+
+# Fail closed: busbar-lite must refuse missing canonical executable and obsolete Lite ZIP fallback.
+sed '/busbar-x86_64-pc-windows-msvc-lite\.exe$/d' "$tmp/engine.good" > "$tmp/engine-legacy-lite.sums"
+perl -MDigest::SHA=sha256_hex -e 'my $f = "busbar-lite-x86_64-pc-windows-msvc.zip"; print sha256_hex($f), "  $f\n";' >> "$tmp/engine-legacy-lite.sums"
+reject_cmd "$tmp/bad-legacy-lite" perl scripts/render-release.pl v9.8.7 "$tmp/engine-legacy-lite.sums" \
+  "$(digest_of "$tmp/engine-legacy-lite.sums")" "$tmp/bad-legacy-lite" busbar-lite
+
+# Canonical 3-package render and strict release lint.
 perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
   v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/canonical"
-sh scripts/lint-manifests.sh --release --require-manifests "$tmp/canonical"
+
+lint() { sh scripts/lint-manifests.sh --release --require-manifests "$tmp/bucket"; }
+
+cp -R "$tmp/canonical" "$tmp/bucket"
+cp -R "$tmp/canonical" "$tmp/original"
+lint
+
+expected_busbar=$(awk '$2 == "busbar-x86_64-pc-windows-msvc.zip" {print $1}' "$tmp/engine.sums")
+jq -e --arg sha "$expected_busbar" '
+  .architecture["64bit"].url == "https://getbusbar.com/download/busbar/v9.8.7/busbar-x86_64-pc-windows-msvc.zip" and
+  .architecture["64bit"].hash == $sha and
+  .bin == "busbar.exe"
+' "$tmp/canonical/busbar.json" >/dev/null
 
 expected_lite=$(awk '$2 == "busbar-x86_64-pc-windows-msvc-lite.exe" {print $1}' "$tmp/engine.sums")
 jq -e --arg sha "$expected_lite" '
@@ -110,12 +114,42 @@ jq -e --arg sha "$expected_mig" '
   .autoupdate.hash.url == "https://getbusbar.com/download/busbar-migrate/v$version/SHA256SUMS"
 ' "$tmp/canonical/busbar-migrate.json" >/dev/null
 
-rm -rf "$tmp/bucket" "$tmp/original"
-cp -R "$tmp/canonical" "$tmp/bucket"
-cp -R "$tmp/canonical" "$tmp/original"
+bad_package() {
+  jq "$2" "$tmp/original/$1.json" > "$tmp/bucket/$1.json"
+  if lint > "$tmp/log" 2>&1 || ! grep -Fq "$3" "$tmp/log"; then
+    echo "FAIL: expected lint rejection '$3' for $1" >&2
+    cat "$tmp/log" >&2
+    exit 1
+  fi
+  cp "$tmp/original/$1.json" "$tmp/bucket/$1.json"
+}
+
+bad_package busbar '.architecture = "64bit"' "architecture must be a non-empty object"
+bad_package busbar-lite '.architecture["64bit"] = []' "architecture.64bit must be an object"
+bad_package busbar-migrate '.version = 9' "expected a stable release version"
+bad_package busbar '.autoupdate.architecture["64bit"].url |= sub("busbar-x"; "busbar-lite-x")' "expected busbar update URL"
+bad_package busbar-lite '.version = "9.8.8" | .architecture["64bit"].url |= sub("9.8.7"; "9.8.8")' "versions must match"
+hash=$(jq -r '.architecture["64bit"].hash' "$tmp/bucket/busbar.json")
+bad_package busbar-migrate ".architecture[\"64bit\"].hash = \"$hash\"" "duplicate Busbar package checksum"
+
 bad_package busbar-lite '.bin = [["busbar-x86_64-pc-windows-msvc-lite.exe", "busbar"]]' "expected busbar-lite.exe shim"
 bad_package busbar-lite '.autoupdate.architecture["64bit"].url |= sub("busbar-x86_64-pc-windows-msvc-lite\\.exe"; "busbar-lite-x86_64-pc-windows-msvc.zip")' "expected busbar-lite update URL"
+# Obsolete engine-hosted Lite ZIP manifest must be rejected even if bin/url/autoupdate are internally consistent.
+bad_package busbar-lite '
+  .bin = "busbar-lite.exe" |
+  .architecture["64bit"].url = "https://getbusbar.com/download/busbar/v9.8.7/busbar-lite-x86_64-pc-windows-msvc.zip" |
+  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-lite-x86_64-pc-windows-msvc.zip"
+' "expected busbar-lite.exe shim"
+
 bad_package busbar-migrate '.checkver.url |= sub("/busbar-migrate/"; "/busbar/")' "expected busbar-migrate update URL"
 bad_package busbar-migrate '.autoupdate.hash.url |= sub("/busbar-migrate/"; "/busbar/")' "expected busbar-migrate update URL"
 bad_package busbar-migrate '.autoupdate.architecture["64bit"].url |= sub("busbar-migrate-\\$version-"; "busbar-migrate-")' "expected busbar-migrate update URL"
+# Obsolete engine-hosted unversioned Migrate ZIP manifest must be rejected even if all fields match the old format.
+bad_package busbar-migrate '
+  .architecture["64bit"].url = "https://getbusbar.com/download/busbar/v9.8.7/busbar-migrate-x86_64-pc-windows-msvc.zip" |
+  .checkver.url = "https://getbusbar.com/download/busbar/latest.json" |
+  .autoupdate.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v$version/busbar-migrate-x86_64-pc-windows-msvc.zip" |
+  .autoupdate.hash.url = "https://getbusbar.com/download/busbar/v$version/SHA256SUMS"
+' "expected busbar-migrate.exe and its exact Windows x86_64 release ZIP"
+
 echo "canonical Windows Lite and standalone busbar-migrate rendering OK"

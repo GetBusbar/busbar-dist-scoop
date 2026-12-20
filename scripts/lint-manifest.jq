@@ -1124,12 +1124,11 @@ def check_release_package:
   "https://getbusbar.com/download/busbar" as $engine_base |
   "https://getbusbar.com/download/busbar-migrate" as $migrate_base |
   (.architecture | (objects | .["64bit"] | objects | .hash) // null) as $digest |
-  (.architecture | (objects | .["64bit"] | objects | .url) // "") as $arch_url |
   (if (.version | type != "string") or (.version | test("\\A(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}\\z") | not) then
      "expected a stable release version"
    elif (.version | test("\\A(?:0\\.|1\\.[0-5]\\.)")) then
      "Busbar packages require 1.6.0 or later" else empty end),
-  (if $name == "busbar-lite" and ($arch_url | type == "string" and endswith("-lite.exe")) then
+  (if $name == "busbar-lite" then
      "busbar-x86_64-pc-windows-msvc-lite.exe" as $asset |
      (if .bin != [[$asset, "busbar-lite"]] or has("extract_dir") or has("url") or has("hash") or
          .architecture != {"64bit": {url: "\($engine_base)/v\(.version)/\($asset)", hash: $digest}} or
@@ -1139,7 +1138,7 @@ def check_release_package:
          .autoupdate != {architecture: {"64bit": {url: "\($engine_base)/v$version/\($asset)"}},
                          hash: {url: "\($engine_base)/v$version/SHA256SUMS"}} then
         "expected \($name) update URL and matching versioned SHA256SUMS" else empty end)
-   elif $name == "busbar-migrate" and ($arch_url | type == "string" and startswith("\($migrate_base)/")) then
+   elif $name == "busbar-migrate" then
      "busbar-migrate-\(.version)-x86_64-pc-windows-msvc.zip" as $asset |
      "busbar-migrate-$version-x86_64-pc-windows-msvc.zip" as $update_asset |
      (if .bin != "busbar-migrate.exe" or has("extract_dir") or has("url") or has("hash") or
@@ -1151,11 +1150,11 @@ def check_release_package:
                          hash: {url: "\($migrate_base)/v$version/SHA256SUMS"}} then
         "expected \($name) update URL and matching versioned SHA256SUMS" else empty end)
    else
-     "\($name)-x86_64-pc-windows-msvc.zip" as $asset |
-     (if .bin != "\($name).exe" or has("extract_dir") or has("url") or has("hash") or
+     "busbar-x86_64-pc-windows-msvc.zip" as $asset |
+     (if .bin != "busbar.exe" or has("extract_dir") or has("url") or has("hash") or
          .architecture != {"64bit": {url: "\($engine_base)/v\(.version)/\($asset)", hash: $digest}} or
          ($digest | is_sha256 | not) then
-        "expected \($name).exe and its exact Windows x86_64 release ZIP" else empty end),
+        "expected busbar.exe and its exact Windows x86_64 release ZIP" else empty end),
      (if .checkver != {url: "\($engine_base)/latest.json", jsonpath: "$.version"} or
          .autoupdate != {architecture: {"64bit": {url: "\($engine_base)/v$version/\($asset)"}},
                          hash: {url: "\($engine_base)/v$version/SHA256SUMS"}} then
