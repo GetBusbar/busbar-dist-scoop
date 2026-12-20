@@ -1,7 +1,9 @@
 #!/bin/sh
 # Lint Scoop manifests in a bucket directory (default: bucket/).
+# Pass --release to check production package bindings and matching versions.
 # Pass --require-manifests (or REQUIRE_MANIFESTS=1) to fail if no manifests exist.
 set -u
+release=0
 require_manifests=${REQUIRE_MANIFESTS:-0}
 case $require_manifests in
   0|1) ;;
@@ -10,6 +12,7 @@ esac
 while [ "$#" -gt 0 ]; do
   case $1 in
     --require-manifests) require_manifests=1; shift ;;
+    --release) release=1; shift ;;
     --) shift; break ;;
     -*) printf 'FAIL: unknown option: %s\n' "$1" >&2; exit 1 ;;
     *) break ;;
@@ -175,6 +178,9 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
   iconv_bin=$5
   wc_bin=$6
   tr_bin=$7
+  release=$8
+  version=
+  digests=
   fail=0
   found=
   has_busbar=0
@@ -257,9 +263,24 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
         elif ! strict_json; then
           : # strict_json already reported the failure
         else
-          "$jq_bin" -ers --arg file "$f" -f "$filter" -- "$snap" 2>/dev/null
+          "$jq_bin" -ers --arg file "$f" --arg release "$release" -f "$filter" -- "$snap" 2>/dev/null
           case $? in
             0)
+              case $rel in
+                busbar.json|busbar-lite.json|busbar-migrate.json)
+                  if [ "$release" = 1 ]; then
+                    current=$("$jq_bin" -er .version "$snap") || exit 1
+                    digest=$("$jq_bin" -er ".architecture[\"64bit\"].hash" "$snap") || exit 1
+                    if [ -n "$version" ] && [ "$current" != "$version" ]; then
+                      report "Busbar package versions must match"; exit 1
+                    fi
+                    case " $digests " in
+                      *" $digest "*) report "duplicate Busbar package checksum"; exit 1 ;;
+                    esac
+                    version=$current
+                    digests="$digests $digest"
+                  fi ;;
+              esac
               found=1
               [ "$rel" = "busbar.json" ] && has_busbar=1
               continue ;;
@@ -304,7 +325,7 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
   printf "lint-manifests: no manifests in %s/ yet (the release commits bucket/busbar.json)\n" "$display_dir"
 ' sh "$dir" "$display_dir" "$scripts_dir/lint-manifest.jq" "$scripts_dir/check-strict-json.jq" \
   "$display_filter" "$max_bytes" "$snapshot_dir/manifest.json" "$snapshot_program" \
-  "$json_tokens_program" "$require_manifests" "$jq_bin" "$awk_bin" "$perl_bin" "$iconv_bin" "$wc_bin" "$tr_bin" &
+  "$json_tokens_program" "$require_manifests" "$jq_bin" "$awk_bin" "$perl_bin" "$iconv_bin" "$wc_bin" "$tr_bin" "$release" &
 child=$!
 [ "$cancelled" = 0 ] || cancel_validation
 wait "$child"

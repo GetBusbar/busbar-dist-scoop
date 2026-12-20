@@ -28,7 +28,8 @@ manifest-lint:
   script:
     - for script in scripts/*.sh tests/run.sh; do sh -n "$script" || exit 1; done
     - sh tests/run.sh
-    - sh scripts/lint-manifests.sh bucket
+    - sh tests/render-release.sh
+    - sh scripts/lint-manifests.sh --release bucket
     - sh scripts/check-ci-policy.sh --require-tag manifest-lint=native --require-tag ci-pool-tags=native .gitlab-ci.yml
 
 # Verify CI runner tags stay on clean base classes (retired -protected tags and BUSBAR_POOL_SUFFIX are refused).
