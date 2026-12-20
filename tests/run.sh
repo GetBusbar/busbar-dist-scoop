@@ -2169,6 +2169,25 @@ if out=$(sh "$policy" --require-tag manifest-lint=native "$work/wrong-runner-tag
   fail=1
 fi
 
+# Only the job's own, unique tags list can satisfy --require-tag.
+awk '{print} /^manifest-lint:$/ {print "  \"tags\": [native]"}' \
+  "$work/wrong-runner-tag.yml" > "$work/duplicate-tags.yml" || exit 1
+cp "$root/.gitlab-ci.yml" "$work/duplicate-job.yml" || exit 1
+cat >> "$work/duplicate-job.yml" <<'EOF_YAML'
+"manifest-lint":
+  timeout: 3h
+  tags: [nix]
+  script: echo replaced
+EOF_YAML
+awk '{print} /^manifest-lint:$/ {print "  nested:\n    tags: [native]"}' \
+  "$work/wrong-runner-tag.yml" > "$work/nested-tags.yml" || exit 1
+for fixture in duplicate-tags duplicate-job nested-tags; do
+  if out=$(sh "$policy" --require-tag manifest-lint=native "$work/$fixture.yml" 2>&1); then
+    echo "FAIL: $fixture satisfied the required runner tag ($out)"
+    fail=1
+  fi
+done
+
 expect_lint_output 1 "FAIL: bucket directory argument must not be empty" sh "$lint" --require-manifests ""
 expect_lint_output 1 "FAIL: REQUIRE_MANIFESTS must be 0 or 1" env REQUIRE_MANIFESTS=2 sh "$lint" "$valid"
 expect_lint_output 1 "FAIL: unknown option: --bogus" sh "$lint" --bogus
