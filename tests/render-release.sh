@@ -53,3 +53,69 @@ bad_package busbar-lite '.version = "9.8.8" | .architecture["64bit"].url |= sub(
 hash=$(jq -r '.architecture["64bit"].hash' "$tmp/bucket/busbar.json")
 bad_package busbar-migrate ".architecture[\"64bit\"].hash = \"$hash\"" "duplicate Busbar package checksum"
 echo "release rendering OK"
+
+# Canonical 1.6.0 contract: raw Windows desktop Lite executable from the engine
+# release, and standalone busbar-migrate ZIP from /download/busbar-migrate/v<version>/.
+perl -MDigest::SHA=sha256_hex -e '
+  for my $file (qw(busbar-v9.8.7.cdx.json busbar-x86_64-pc-windows-msvc.zip busbar-x86_64-pc-windows-msvc-lite.exe)) {
+    print sha256_hex($file), "  $file\n";
+  }
+' > "$tmp/engine.sums"
+perl -MDigest::SHA=sha256_hex -e '
+  for my $file (qw(busbar-migrate-9.8.7.cdx.json busbar-migrate-9.8.7-x86_64-pc-windows-msvc.zip)) {
+    print sha256_hex($file), "  $file\n";
+  }
+' > "$tmp/migrate.sums"
+engine_digest=$(shasum -a 256 "$tmp/engine.sums" | awk '{print $1}')
+migrate_digest=$(shasum -a 256 "$tmp/migrate.sums" | awk '{print $1}')
+
+# Fail-closed checks for standalone migrate inputs.
+if perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest bad-digest \
+    v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig" > "$tmp/log" 2>&1 || [ -e "$tmp/bad-mig" ]; then
+  echo "FAIL: unapproved migrate SHA256SUMS accepted" >&2
+  exit 1
+fi
+if perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
+    v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig2" > "$tmp/log" 2>&1 || [ -e "$tmp/bad-mig2" ]; then
+  echo "FAIL: --migrate-sums without --migrate-digest accepted" >&2
+  exit 1
+fi
+sed '/busbar-migrate-9\.8\.7\.cdx\.json/d' "$tmp/migrate.sums" > "$tmp/migrate-nosbom.sums"
+nosbom_digest=$(shasum -a 256 "$tmp/migrate-nosbom.sums" | awk '{print $1}')
+if perl scripts/render-release.pl --migrate-sums "$tmp/migrate-nosbom.sums" --migrate-digest "$nosbom_digest" \
+    v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig3" > "$tmp/log" 2>&1 || [ -e "$tmp/bad-mig3" ]; then
+  echo "FAIL: migrate SHA256SUMS without SBOM accepted" >&2
+  exit 1
+fi
+
+perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+  v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/canonical"
+sh scripts/lint-manifests.sh --release --require-manifests "$tmp/canonical"
+
+expected_lite=$(awk '$2 == "busbar-x86_64-pc-windows-msvc-lite.exe" {print $1}' "$tmp/engine.sums")
+jq -e --arg sha "$expected_lite" '
+  .architecture["64bit"].url == "https://getbusbar.com/download/busbar/v9.8.7/busbar-x86_64-pc-windows-msvc-lite.exe" and
+  .architecture["64bit"].hash == $sha and
+  .bin == [["busbar-x86_64-pc-windows-msvc-lite.exe", "busbar-lite"]] and
+  .autoupdate.architecture["64bit"].url == "https://getbusbar.com/download/busbar/v$version/busbar-x86_64-pc-windows-msvc-lite.exe"
+' "$tmp/canonical/busbar-lite.json" >/dev/null
+
+expected_mig=$(awk '$2 == "busbar-migrate-9.8.7-x86_64-pc-windows-msvc.zip" {print $1}' "$tmp/migrate.sums")
+jq -e --arg sha "$expected_mig" '
+  .architecture["64bit"].url == "https://getbusbar.com/download/busbar-migrate/v9.8.7/busbar-migrate-9.8.7-x86_64-pc-windows-msvc.zip" and
+  .architecture["64bit"].hash == $sha and
+  .bin == "busbar-migrate.exe" and
+  .checkver.url == "https://getbusbar.com/download/busbar-migrate/latest.json" and
+  .autoupdate.architecture["64bit"].url == "https://getbusbar.com/download/busbar-migrate/v$version/busbar-migrate-$version-x86_64-pc-windows-msvc.zip" and
+  .autoupdate.hash.url == "https://getbusbar.com/download/busbar-migrate/v$version/SHA256SUMS"
+' "$tmp/canonical/busbar-migrate.json" >/dev/null
+
+rm -rf "$tmp/bucket" "$tmp/original"
+cp -R "$tmp/canonical" "$tmp/bucket"
+cp -R "$tmp/canonical" "$tmp/original"
+bad_package busbar-lite '.bin = [["busbar-x86_64-pc-windows-msvc-lite.exe", "busbar"]]' "expected busbar-lite.exe shim"
+bad_package busbar-lite '.autoupdate.architecture["64bit"].url |= sub("busbar-x86_64-pc-windows-msvc-lite\\.exe"; "busbar-lite-x86_64-pc-windows-msvc.zip")' "expected busbar-lite update URL"
+bad_package busbar-migrate '.checkver.url |= sub("/busbar-migrate/"; "/busbar/")' "expected busbar-migrate update URL"
+bad_package busbar-migrate '.autoupdate.hash.url |= sub("/busbar-migrate/"; "/busbar/")' "expected busbar-migrate update URL"
+bad_package busbar-migrate '.autoupdate.architecture["64bit"].url |= sub("busbar-migrate-\\$version-"; "busbar-migrate-")' "expected busbar-migrate update URL"
+echo "canonical Windows Lite and standalone busbar-migrate rendering OK"
