@@ -66,6 +66,6 @@ mirror:
   id_tokens:
     BUSBAR_REACH_ID_TOKEN: {aud: "https://iam.googleapis.com/projects/281421083798/locations/global/workloadIdentityPools/gitlab/providers/ci-vault-reach"}
     BUSBAR_BAO_ID_TOKEN: {aud: "https://vault.deploy.forge.example/v1/auth/gitlab-ci-kv"}
-  variables: {DISPATCH_REUSE: "off", GIT_DEPTH: "0", DISPATCH_JOB_SIZE: XL}
+  variables: {DISPATCH_REUSE: "off", GIT_DEPTH: "0"}
   script:
     - sh scripts/mirror.sh
