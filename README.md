@@ -1,6 +1,6 @@
 # Busbar for Scoop
 
-This bucket installs [Busbar](https://github.com/GetBusbar/busbar) on Windows x86_64. **The bucket is empty until the first release publishes its manifests.** Each package becomes available only when its own verified Windows ZIP and manifest are published. Check the [release downloads](https://github.com/GetBusbar/busbar/releases) for available builds.
+This bucket installs [Busbar](https://github.com/GetBusbar/busbar) on Windows x86_64. **The bucket is empty until the first release publishes its manifests.** Each package becomes available only when its own verified Windows artifact (`busbar` and `busbar-migrate` ZIPs, or the raw `busbar-x86_64-pc-windows-msvc-lite.exe` executable shimmed as `busbar-lite`) and manifest are published. Check the [release downloads](https://github.com/GetBusbar/busbar/releases) for available builds.
 
 | Package | What to choose |
 | --- | --- |
@@ -69,24 +69,31 @@ For a previous manual installation, install the gateway through Scoop and check 
 
 ## Verifying the download
 
-Windows executables are not code-signed. Scoop checks the SHA-256 of each ZIP at install time. To verify it independently, follow [Verify it yourself](https://getbusbar.com/docs/deploy/binary/#verify-it-yourself) to confirm the release key and verify the cosign signature and timestamp on `SHA256SUMS`. Compare the hash of your downloaded ZIP with the entry for its exact filename. For the default gateway, run
+Windows executables are not code-signed. Scoop checks the SHA-256 of each downloaded file at install time (`busbar-x86_64-pc-windows-msvc.zip` for default, the raw executable `busbar-x86_64-pc-windows-msvc-lite.exe` shimmed as `busbar-lite` for Lite, and `busbar-migrate-<version>-x86_64-pc-windows-msvc.zip` for the standalone migrator). To verify a download independently, follow [Verify it yourself](https://getbusbar.com/docs/deploy/binary/#verify-it-yourself) to confirm the release key and verify the cosign signature and timestamp on `SHA256SUMS`. Compare the hash of your downloaded file with the entry for its exact filename. For the default gateway, run
 
 ```powershell
 Get-FileHash .\busbar-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 ```
 
+For Lite, check the raw executable against the engine `SHA256SUMS` entry for `busbar-x86_64-pc-windows-msvc-lite.exe`:
+
+```powershell
+Get-FileHash .\busbar-x86_64-pc-windows-msvc-lite.exe -Algorithm SHA256
+```
+
 ## Publishing manifests
 
-The current `busbar-release publish latest` writer targets `bucket/busbar.json`. Lite and Migrate require their own ZIPs and separate manifests. Keep `bucket/` free of placeholders. After cosign and owner approval checks, stage the manifests in a new directory with
+The current `busbar-release publish latest` writer targets `bucket/busbar.json`. Keep `bucket/` free of placeholders. After cosign and owner approval checks, stage the manifests in a new directory with
 
 ```sh
-perl scripts/render-release.pl "$TAG" "$SUMS" "$APPROVED_DIGEST" "$STAGE"
+perl scripts/render-release.pl --migrate-sums "$MIGRATE_SUMS" --migrate-digest "$MIGRATE_APPROVED_DIGEST" \
+  "$TAG" "$SUMS" "$APPROVED_DIGEST" "$STAGE"
 sh scripts/lint-manifests.sh --release --require-manifests "$STAGE"
 ```
 
 Supply the stable tag, the verified `SHA256SUMS` and the digest of that manifest from the verified owner-signed release handoff. Never derive the approval digest from an untrusted download. The versioned SBOM identifies the tag. The renderer requires all three packages by default. Append explicit names such as `busbar` to stage a subset. Publish the selected files together in `bucket/`, including the default gateway.
 
-Each `<package>.json` must pin the exact `<package>-x86_64-pc-windows-msvc.zip` from `https://getbusbar.com/download/busbar/v<version>/`, expose `<package>.exe` at the ZIP root, and update against the same package and versioned checksum list. Release lint checks those bindings, distinct package digests and matching versions. Signature verification belongs to the release pipeline.
+`busbar.json` pins `busbar-x86_64-pc-windows-msvc.zip` from `https://getbusbar.com/download/busbar/v<version>/`. `busbar-lite.json` pins the canonical raw desktop Lite executable `busbar-x86_64-pc-windows-msvc-lite.exe` (shimmed as `busbar-lite`) from the same engine release. `busbar-migrate.json` requires `--migrate-sums` and `--migrate-digest` and pins `busbar-migrate-<version>-x86_64-pc-windows-msvc.zip` from its standalone tool release at `https://getbusbar.com/download/busbar-migrate/v<version>/` verified against its own `SHA256SUMS` and `busbar-migrate-<version>.cdx.json` SBOM. Release lint checks those bindings, distinct package digests and matching versions. Signature verification belongs to the release pipeline.
 
 ## Manifest lint rules
 
