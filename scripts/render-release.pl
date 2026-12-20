@@ -12,14 +12,18 @@ my @positional;
 while (@ARGV) {
     my $arg = shift @ARGV;
     if ($arg eq '--migrate-sums') {
+        die "duplicate --migrate-sums option\n" if defined $migrate_manifest;
         @ARGV or die $usage;
         $migrate_manifest = shift @ARGV;
     } elsif ($arg =~ /\A--migrate-sums=(.*)\z/s) {
+        die "duplicate --migrate-sums option\n" if defined $migrate_manifest;
         $migrate_manifest = $1;
     } elsif ($arg eq '--migrate-digest') {
+        die "duplicate --migrate-digest option\n" if defined $migrate_approved;
         @ARGV or die $usage;
         $migrate_approved = shift @ARGV;
     } elsif ($arg =~ /\A--migrate-digest=(.*)\z/s) {
+        die "duplicate --migrate-digest option\n" if defined $migrate_approved;
         $migrate_approved = $1;
     } elsif ($arg eq '--') {
         push @positional, @ARGV;

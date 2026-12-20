@@ -1,6 +1,6 @@
 # Busbar for Scoop
 
-This bucket installs [Busbar](https://github.com/GetBusbar/busbar) on Windows x86_64. **The bucket is empty until the first release publishes its manifests.** Each package becomes available only when its own verified Windows ZIP and manifest are published. Check the [release downloads](https://github.com/GetBusbar/busbar/releases) for available builds.
+This bucket installs [Busbar](https://github.com/GetBusbar/busbar) on Windows x86_64. **The bucket is empty until the first release publishes its manifests.** Each package becomes available only when its own verified Windows artifact (`busbar` and `busbar-migrate` ZIPs, or the raw `busbar-x86_64-pc-windows-msvc-lite.exe` executable shimmed as `busbar-lite`) and manifest are published. Check the [release downloads](https://github.com/GetBusbar/busbar/releases) for available builds.
 
 | Package | What to choose |
 | --- | --- |
@@ -69,10 +69,16 @@ For a previous manual installation, install the gateway through Scoop and check 
 
 ## Verifying the download
 
-Windows executables are not code-signed. Scoop checks the SHA-256 of each ZIP at install time. To verify it independently, follow [Verify it yourself](https://getbusbar.com/docs/deploy/binary/#verify-it-yourself) to confirm the release key and verify the cosign signature and timestamp on `SHA256SUMS`. Compare the hash of your downloaded ZIP with the entry for its exact filename. For the default gateway, run
+Windows executables are not code-signed. Scoop checks the SHA-256 of each downloaded file at install time (`busbar-x86_64-pc-windows-msvc.zip` for default, the raw executable `busbar-x86_64-pc-windows-msvc-lite.exe` shimmed as `busbar-lite` for Lite, and `busbar-migrate-<version>-x86_64-pc-windows-msvc.zip` for the standalone migrator). To verify a download independently, follow [Verify it yourself](https://getbusbar.com/docs/deploy/binary/#verify-it-yourself) to confirm the release key and verify the cosign signature and timestamp on `SHA256SUMS`. Compare the hash of your downloaded file with the entry for its exact filename. For the default gateway, run
 
 ```powershell
 Get-FileHash .\busbar-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+```
+
+For Lite, check the raw executable against the engine `SHA256SUMS` entry for `busbar-x86_64-pc-windows-msvc-lite.exe`:
+
+```powershell
+Get-FileHash .\busbar-x86_64-pc-windows-msvc-lite.exe -Algorithm SHA256
 ```
 
 ## Publishing manifests
