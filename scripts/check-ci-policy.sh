@@ -223,6 +223,25 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       }
     }
   }
+  function track_scalar(s, column) {
+    # Record the parent indentation of the last block node. Once that node has
+    # content, more deeply indented lines can only continue it.
+    scalar_open = column > scalar_indent
+    while (match(s, /^-([[:space:]]+|$)/)) {
+      scalar_indent = column
+      scalar_open = 1
+      column += RLENGTH
+      s = substr(s, RLENGTH + 1)
+    }
+    if (match(s, /^("([^"\\]|\\.)*"|\047([^\047]|\047\047)*\047)[[:space:]]*:([[:space:]]|$)/) ||
+        match(s, /:([[:space:]]|$)/)) {
+      scalar_indent = column
+      scalar_open = 1
+      s = trim(substr(s, RSTART + RLENGTH))
+    }
+    while (sub(/^[&!][^[:space:]]*([[:space:]]+|$)/, "", s)) continue
+    if (s == "") scalar_open = 0
+  }
   function check_anchors(line) {
     if (anchors > tracked_anchor)
       report(line, "YAML anchors are unsupported in this position")
@@ -371,6 +390,8 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
   }
   {
     if (NR == 1) sub(/^\357\273\277/, "")
+    sub(/\r$/, "")
+    if (index($0, "\r")) report(NR, "bare carriage returns are not allowed in CI YAML")
     check_anchors(NR - 1)
     indent = match($0, /[^ ]/) - 1
     if (indent < 0) next
@@ -380,7 +401,13 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       continue_block_quote($0)
       next
     }
-    s = uncomment($0, anchor_quote)
+    inside_flow = anchor_flow || flow_depth
+    scalar_continuation = !inside_flow && scalar_open && indent > scalar_indent
+    if (scalar_continuation) {
+      s = $0
+      sub(/[[:space:]]#.*/, "", s)
+      s = trim(s)
+    } else s = uncomment($0, anchor_quote)
     if (s == "") next
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
@@ -392,8 +419,8 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
         matrix_indent = 0
     }
     in_matrix = matrix_indent > 0
-    inside_flow = anchor_flow || flow_depth
-    anchors = count_anchors($0)
+    if (!inside_flow && !scalar_continuation) track_scalar(s, indent)
+    anchors = scalar_continuation ? 0 : count_anchors($0)
     flow_policy_key = 0
     if (flow_depth) {
       check_flow_keys(s)
