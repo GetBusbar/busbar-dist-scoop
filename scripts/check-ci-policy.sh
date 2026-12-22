@@ -103,10 +103,10 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       c = substr(s, i, 1)
       if (!flow_quote && flow_key_start[flow_depth] && c !~ /[[:space:]]/) {
         flow_key_start[flow_depth] = 0
-        if (flow_map[flow_depth] && substr(s, i) ~ /^([!&]|\?([[:space:],{}\[\]]|$))/)
+        if (flow_map[flow_depth] && substr(s, i) ~ /^([!&*]|\?([[:space:],{}\[\]]|$))/)
           report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
         if (flow_map[flow_depth] &&
-            substr(s, i) ~ /^((timeout|tags|retry)[[:space:]]*:([[:space:],{}\[\]]|$)|("(timeout|tags|retry)"|\047(timeout|tags|retry)\047)[[:space:]]*:)/)
+            substr(s, i) ~ /^((timeout|tags|retry|<<)[[:space:]]*:([[:space:],{}\[\]]|$)|("(timeout|tags|retry|<<)"|\047(timeout|tags|retry|<<)\047)[[:space:]]*:)/)
           flow_policy_key = 1
         if (substr(s, i) ~ /^(BUSBAR_POOL_SUFFIX[[:space:]]*:([[:space:],{}\[\]]|$)|("BUSBAR_POOL_SUFFIX"|\047BUSBAR_POOL_SUFFIX\047)[[:space:]]*:)/)
           report(NR, "BUSBAR_POOL_SUFFIX is retired and forbidden")
@@ -150,6 +150,48 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       } else {
         flow_node_start[flow_depth] = 0
       }
+    }
+  }
+  function strip_properties(s) {
+    while (sub(/^[&!][^[:space:]]*([[:space:]]+|$)/, "", s)) continue
+    return s
+  }
+  function check_aliases(s, line,    name) {
+    # Variables and matrices may use any key, so their contents are unchecked.
+    while (match(s, /\*[^[:space:],{}\[\]]+/)) {
+      name = substr(s, RSTART + 1, RLENGTH - 1)
+      if (name in unchecked_anchor)
+        report(line, "aliases must not reuse unchecked mappings as CI policy fields")
+      s = substr(s, RSTART + RLENGTH)
+    }
+  }
+  function check_merge(s, line) {
+    # Flow merge values may only list aliases. This also rejects the
+    # single-pair form, as in [retry: 2].
+    if (!merge_unchecked) check_aliases(s, line)
+    gsub(/\*[^[:space:],{}\[\]]+/, "", s)
+    if (s !~ /^[[:space:],\[\]]*$/)
+      report(line, "CI policy fields must use block mappings")
+  }
+  function check_merge_line(s, column,    dash) {
+    # Follow a merge value that starts on a line after its key.
+    dash = (s ~ /^-([[:space:]]|$)/)
+    if (column < merge_indent || (column == merge_indent && !dash)) {
+      merge_open = 0
+      return
+    }
+    if (dash && (merge_node || column == merge_sequence)) {
+      if (merge_sequence < 0) merge_sequence = column
+      sub(/^-[[:space:]]*/, "", s)
+      merge_node = 1
+    }
+    if (!merge_node) return
+    s = strip_properties(s)
+    if (s == "") return
+    merge_node = 0
+    if (s ~ /^[*{\[]/) {
+      check_merge(s, NR)
+      merge_flow = flow_depth
     }
   }
   function report(line, message) {
@@ -392,6 +434,9 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
     if (NR == 1) sub(/^\357\273\277/, "")
     sub(/\r$/, "")
     if (index($0, "\r")) report(NR, "bare carriage returns are not allowed in CI YAML")
+    # YAML 1.1 parsers treat NEL, LS, and PS as line breaks.
+    if (index($0, "\302\205") || index($0, "\342\200\250") || index($0, "\342\200\251"))
+      report(NR, "non-LF line breaks are not allowed in CI YAML")
     check_anchors(NR - 1)
     indent = match($0, /[^ ]/) - 1
     if (indent < 0) next
@@ -421,16 +466,22 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
     in_matrix = matrix_indent > 0
     if (!inside_flow && !scalar_continuation) track_scalar(s, indent)
     anchors = scalar_continuation ? 0 : count_anchors($0)
-    flow_policy_key = 0
+    flow_policy_key = flow_checked = 0
     if (flow_depth) {
       check_flow_keys(s)
       if (flow_policy_mapping && flow_policy_key)
         report(NR, "CI policy fields must use block mappings")
     } else {
       flow_policy_mapping = 0
-      if (match(s, /^(-[[:space:]]+)?(("([^"\\]|\\.)*"|\047[^\047]*\047|[^: "\047]+)[[:space:]]*:[[:space:]]*([&!][^[:space:]]+[[:space:]]+)?)?[{\[]/))
+      if (match(s, /^(-[[:space:]]+)?(("([^"\\]|\\.)*"|\047[^\047]*\047|[^: "\047]+)[[:space:]]*:[[:space:]]*([&!][^[:space:]]*[[:space:]]+)*)?[{\[]/)) {
+        flow_checked = 1
         check_flow_keys(substr(s, RLENGTH))
+      }
     }
+    if (!continuing_flow) {
+      merge_flow = 0
+      if (merge_open) check_merge_line(s, indent)
+    } else if (merge_flow) check_merge(s, NR)
     if (s ~ /^(-[[:space:]]+)?\?([[:space:]:]|$)/)
       report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
 
@@ -492,6 +543,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
           track_anchor(name)
           item = trim(substr(item, length(name) + 2))
           scalar[name] = item
+          if (item ~ /^[!{]/) unchecked_anchor[name] = 1
         }
         if (tag_list) check_tag(item, NR)
         if (!block_list) saved_tags = "[" item "]"
@@ -521,7 +573,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
     }
     field = s
     sub(/^-[[:space:]]+/, "", field)
-    if (field ~ /^[!&]/)
+    if (field ~ /^[!&]/ || field ~ /^\*[^[:space:]]+[[:space:]]*:([[:space:]]|$)/)
       report(NR, "YAML mapping keys must not use tags, anchors, or explicit key syntax")
     if (workflow && indent && !workflow_indent) workflow_indent = indent
     if (workflow && indent && indent == workflow_indent &&
@@ -535,7 +587,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       next
     }
     if (rules) {
-      if (s ~ /^-[[:space:]]/) {
+      if (s == "-" || s ~ /^-[[:space:]]/) {
         if (!rule) rule_indent = indent
         if (indent == rule_indent) {
           rule++
@@ -572,6 +624,14 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       key = unquote(trim(key))
       value = trim(substr(field, RLENGTH + 1))
     } else {
+      if (field ~ /^[*{]/ && !scalar_continuation && !in_matrix && !parallel_indent &&
+          (variables_indent < 0 || indent <= variables_indent)) {
+        # A mapping or alias on its own line is the value of an earlier key.
+        if (field ~ /^\{/) {
+          flow_policy_mapping = 1
+          if (flow_policy_key) report(NR, "CI policy fields must use block mappings")
+        } else if (s == field) check_aliases(field, NR)
+      }
       if (field ~ /^[\[\]{},]/ || !match(field, /:([[:space:]]|$)/)) next
       key = trim(substr(field, 1, RSTART - 1))
       value = trim(substr(field, RSTART + RLENGTH))
@@ -612,17 +672,34 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       name = anchor_name(value)
       value = trim(substr(value, length(name) + 2))
     } else name = ""
+    flow_value = strip_properties(value)
+    # Keys with spaces, colons, or doubled quotes are not matched above.
+    if (!flow_checked && !scalar_continuation && flow_value ~ /^[{\[]/) check_flow_keys(flow_value)
     if (job_property && key == "parallel" && value == "")
       parallel_indent = indent
     if (parallel_indent && !in_matrix && s == field && key == "matrix" && value == "")
       matrix_indent = indent
-    parallel_flow_mapping = (job_property && key == "parallel" && value ~ /^\{/)
-    variable_mapping = key == "variables" && (value == "" || value ~ /^\{/)
+    parallel_flow_mapping = (job_property && key == "parallel" && flow_value ~ /^\{/)
+    variable_mapping = key == "variables" && (value == "" || flow_value ~ /^\{/)
     if (variable_mapping && !in_variables)
       variables_indent = indent + length(s) - length(field)
+    if (name != "" && flow_value ~ /^(\{|$)/ &&
+        (in_variables || variable_mapping || in_matrix || parallel_indent || parallel_flow_mapping))
+      unchecked_anchor[name] = 1
+    if (key == "<<") {
+      merge_unchecked = (in_variables || in_matrix)
+      merge_indent = indent + length(s) - length(field)
+      merge_open = merge_node = (flow_value == "")
+      merge_sequence = -1
+      if (flow_value ~ /^[*\[]/) {
+        check_merge(flow_value, NR)
+        merge_flow = flow_depth
+      }
+    } else if (!indent && flow_value ~ /^\*/ && (key == "default" || key !~ reserved))
+      check_aliases(flow_value, NR)
     if (!inside_flow) {
-      flow_policy_mapping = (value ~ /^\{/ && !in_variables && !variable_mapping && !in_matrix && !parallel_flow_mapping)
-      if (value ~ /^\{/ && (indent == 0 || key == "<<" ||
+      flow_policy_mapping = (flow_value ~ /^\{/ && !in_variables && !variable_mapping && !in_matrix && !parallel_flow_mapping)
+      if (flow_value ~ /^\{/ && (indent == 0 || key == "<<" ||
           (flow_policy_mapping && flow_policy_key)))
         report(NR, "CI policy fields must use block mappings")
     }
