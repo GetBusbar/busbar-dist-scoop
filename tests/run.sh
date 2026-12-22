@@ -448,8 +448,21 @@ reject url-host-lookalike-suffix toplevel '.url = "https://getbusbar.com.evil.ex
 reject url-host-lookalike-prefix toplevel '.url = "https://evilgetbusbar.com/download/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
 reject url-host-lookalike-org toplevel '.url = "https://github.com/GetBusbar-evil/busbar/releases/download/v1.6.0/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
 reject url-host-lookalike-userinfo toplevel '.url = "https://getbusbar.com@evil.example/download/busbar-1.6.0-x86_64-pc-windows-msvc.zip"' "url (top level, no architecture block) must be an https:// URL"
-reject url-query-wrong-filename toplevel '.url = "https://getbusbar.com/download/busbar.exe?v=1.6.0" | .bin = "busbar.exe"' "bin target"
-accept url-query-file-param toplevel '.url = "https://getbusbar.com/dl?file=busbar.exe" | .bin = "busbar.exe"'
+# Scoop saves a download under the leaf before the query. Only a fragment renames it.
+accept url-query-version-param toplevel '.url = "https://getbusbar.com/download/busbar.exe?v=1.6.0" | .bin = "busbar.exe"'
+accept url-query-file-param-rename toplevel '.url = "https://getbusbar.com/dl?file=busbar.exe#/busbar.exe" | .bin = "busbar.exe"'
+reject url-query-file-param toplevel '.url = "https://getbusbar.com/dl?file=busbar.exe" | .bin = "busbar.exe"' "bin target does not match a download destination filename"
+reject url-query-spoofed-archive toplevel '.url = "https://getbusbar.com/dl/tool.exe?x=a.zip"' "bin target does not match a download destination filename"
+reject url-query-hidden-duplicate toplevel '.url = ["https://getbusbar.com/tool.exe?x=a.zip", "https://getbusbar.com/tool.exe?x=b.zip"] | .hash = [.hash, ("2" * 64)]' "duplicate download destination filename"
+reject url-query-linux-asset toplevel '.url = "https://getbusbar.com/dl?file=busbar-linux.zip"' "non-Windows download asset"
+reject url-query-linux-asset-rename toplevel '.url = "https://getbusbar.com/dl?file=busbar-linux.zip#/busbar.zip"' "non-Windows download asset"
+reject url-query-wrong-arch-asset toplevel '.url = "https://getbusbar.com/dl?file=busbar-aarch64.zip"' "wrong-architecture download asset"
+reject url-query-wrong-arch-asset-rename toplevel '.url = "https://getbusbar.com/dl?file=busbar-aarch64.zip#/busbar.zip"' "wrong-architecture download asset"
+for query in 'file=busbar-linux.zip&x=1' 'file=busbar%2Dlinux.zip&x=1' 'x=1&path=dist%2Fbusbar-linux.zip&y=2' 'busbar-linux.zip;x=1'; do
+  reject url-query-any-param-linux toplevel ".url = \"https://getbusbar.com/dl?$query#/busbar.zip\"" "non-Windows download asset"
+done
+reject url-query-any-param-wrong-arch toplevel '.url = "https://getbusbar.com/dl?file=busbar%2Daarch64.zip&x=1#/busbar.zip"' "wrong-architecture download asset"
+accept url-query-any-param-windows toplevel '.url = "https://getbusbar.com/dl?file=busbar-windows.zip&v=1.6.0#/busbar.zip"'
 reject notes-ansi-escape toplevel '.notes = "\u001b[2Jspoof"' "notes contains disallowed control characters"
 reject empty-notes-array toplevel '.notes = []' "notes array must not be empty"
 reject description-ansi-escape toplevel '.description = "Busbar \u001b[31mred"' "description contains disallowed control characters"
@@ -1188,6 +1201,190 @@ policy_job flow-policy-key "CI policy fields must use block mappings" <<'EOF_YAM
   } }
 EOF_YAML
 
+# Node properties and line breaks before a flow mapping must not hide its policy keys.
+for mapping in \
+  '.shared: !!map {retry: 2, timeout: 10m}' \
+  '.shared: ! {retry: 2, timeout: 10m}' \
+  '.shared: &x !!map {retry: 2, timeout: 10m}' \
+  'default: !!map {retry: 2, timeout: 10m}' \
+  'default:\n  {retry: 2, timeout: 10m}' \
+  'default:\n{retry: 2, timeout: 10m}' \
+  'default: !!map\n  {retry: 2, timeout: 10m}' \
+  'default:\n  {\n    retry: 2\n  }' \
+  '.shared:\n  nested: !!map {\n    retry: 2\n  }' \
+  '.shared:\n  <<:\n    - {retry: 2, timeout: 10m}' \
+  '.shared:\n  <<: [{retry: 2, timeout: 10m}]' \
+  '.shared:\n  <<: [retry: 2]' \
+  '.shared:\n  "<<": !!seq [{retry: 2}]' \
+  '.shared:\n  <<: [\n    {retry: 2}\n  ]' \
+  '.shared:\n  <<:\n    [{retry: 2}]' \
+  '.shared:\n  <<: &merged\n    [{retry: 2}]' \
+  '.shared:\n  <<: &merged\n    - {retry: 2}' \
+  '.shared:\n  <<:\n    [\n      {\n        retry: 2}\n    ]' \
+  '.shared:\n  <<:\n  -\n    {retry: 2}' \
+  '.shared:\n  <<: [*base_runners, {retry: 2}]' \
+  '.shared:\n  spaced key: &merged {retry: 2}' \
+  '.shared:\n  nested: &merged {<<: *base_runners}'; do
+  { cat "$ci/allowed-tags.yml" && printf "\n$mapping\n"; } > "$work/hidden-flow-policy.yml" || exit 1
+  expect_policy_fail "$work/hidden-flow-policy.yml" "CI policy fields must use block mappings"
+done
+# Variables and matrices may hold any key, so an alias must not merge them into policy mappings.
+for source in \
+  '  variables: &unchecked {retry: 2}' \
+  '  variables: &unchecked\n    retry: 2' \
+  '  variables:\n    NESTED: &unchecked {retry: 2}' \
+  '  parallel: &unchecked {matrix: [{A: [b]}], retry: 2}' \
+  '  parallel: &unchecked\n    {matrix: [{A: [b]}], retry: 2}' \
+  '  parallel:\n    matrix: &entries\n      - &unchecked {retry: 2}' \
+  '  rules: &entries\n    - &unchecked {retry: 2}'; do
+  {
+    cat "$ci/allowed-tags.yml" &&
+      printf "\nsource:\n  timeout: 3h\n  tags: [busbar]\n$source\n" &&
+      printf 'target:\n  timeout: 3h\n  tags: [busbar]\n  <<: *unchecked\n'
+  } > "$work/unchecked-alias.yml" || exit 1
+  expect_policy_fail "$work/unchecked-alias.yml" "aliases must not reuse unchecked mappings as CI policy fields"
+done
+for target in \
+  '.shared:\n  <<: [*unchecked]' \
+  '.shared:\n  <<: [\n    *unchecked\n  ]' \
+  '.shared:\n  <<:\n    - *unchecked' \
+  '.shared:\n  <<:\n    *unchecked' \
+  '.shared: *unchecked' \
+  '.shared:\n  *unchecked' \
+  'default: *unchecked'; do
+  {
+    cat "$ci/allowed-tags.yml" &&
+      printf '\nsource:\n  timeout: 3h\n  tags: [busbar]\n  variables: &unchecked {retry: 2}\n' &&
+      printf "$target\n"
+  } > "$work/unchecked-alias.yml" || exit 1
+  expect_policy_fail "$work/unchecked-alias.yml" "aliases must not reuse unchecked mappings as CI policy fields"
+done
+cat "$ci/allowed-tags.yml" > "$work/allowed-merges.yml" || exit 1
+cat >> "$work/allowed-merges.yml" <<'EOF_YAML' || exit 1
+
+.interruptible: &interruptible
+  interruptible: true
+.stage: &stage
+  stage: check
+
+variables-source:
+  timeout: 3h
+  tags: [busbar]
+  variables: &shared {retry: "2"}
+  parallel: &matrix
+    matrix:
+      - RUST: [stable]
+
+variables-alias:
+  timeout: 3h
+  tags: [busbar]
+  variables: *shared
+  parallel: *matrix
+
+variables-alias-line:
+  timeout: 3h
+  tags: [busbar]
+  variables:
+    *shared
+
+variables-merge:
+  timeout: 3h
+  tags: [busbar]
+  variables:
+    <<: *shared
+    GIT_DEPTH: "1"
+
+variables-merge-list:
+  timeout: 3h
+  tags: [busbar]
+  variables:
+    <<:
+      - *shared
+
+job-merge:
+  timeout: 3h
+  tags: [busbar]
+  <<: *interruptible
+
+job-merge-flow:
+  timeout: 3h
+  tags: [busbar]
+  <<: [
+    *interruptible, # first
+    *stage
+  ]
+  artifacts: {paths: [logs]}
+
+job-merge-block:
+  timeout: 3h
+  tags: [busbar]
+  <<:
+    - *interruptible
+    - *stage
+
+job-merge-mapping:
+  timeout: 3h
+  tags: [busbar]
+  <<:
+    environment: {name: qa}
+    rules:
+      - {when: always}
+EOF_YAML
+if ! out=$(sh "$policy" "$work/allowed-merges.yml" 2>&1); then
+  echo "FAIL: CI policy must accept merges of checked mappings and variables: $out"
+  fail=1
+fi
+cat "$ci/allowed-tags.yml" > "$work/flow-variable-keywords.yml" || exit 1
+cat >> "$work/flow-variable-keywords.yml" <<'EOF_YAML' || exit 1
+
+tagged-variables:
+  timeout: 3h
+  tags: [busbar]
+  variables: !!map {timeout: "30s"}
+  script: echo ok
+
+anchored-variables:
+  timeout: 3h
+  tags: [busbar]
+  variables: &shared_variables !!map {timeout: "30s"}
+  script: echo ok
+
+standalone-variables:
+  timeout: 3h
+  tags: [busbar]
+  variables:
+    {timeout: "30s", tags: "nix"}
+  script: echo ok
+
+standalone-matrix:
+  timeout: 3h
+  tags: [busbar]
+  parallel:
+    matrix:
+      - {timeout: ["30s"], tags: ["a"]}
+      - {
+          retry: ["1"]
+        }
+  script: echo ok
+
+standalone-parallel:
+  timeout: 3h
+  tags: [busbar]
+  parallel:
+    {matrix: [{timeout: ["30s"], retry: ["1"]}]}
+  script: echo ok
+
+tagged-parallel:
+  timeout: 3h
+  tags: [busbar]
+  parallel: !!map {matrix: [{timeout: ["30s"], retry: ["1"]}]}
+  script: echo ok
+EOF_YAML
+if ! out=$(sh "$policy" "$work/flow-variable-keywords.yml" 2>&1); then
+  echo "FAIL: CI policy must accept policy keywords in flow-form variables and matrices: $out"
+  fail=1
+fi
+
 for retry in '2' '{ max: 2 }' '{ when: [] }' '{}'; do
   policy_job retry-without-reasons "enabled retry requires a nonempty allowlisted retry.when list" <<EOF_YAML
   timeout: 3h
@@ -1448,6 +1645,16 @@ policy_job anchored-key "YAML mapping keys must not use tags, anchors" <<'EOF_YA
   timeout: 3h
   &k tags: [nix]
 EOF_YAML
+# An alias key resolves to the name its anchor holds, such as retry.
+for aliased in '*r : 2' '*r: 2' 'environment: { *r : 2 }' 'environment: { name: qa, *r : 2 }'; do
+  policy_job aliased-key "YAML mapping keys must not use tags, anchors" <<EOF_YAML
+  timeout: 3h
+  tags: [busbar]
+  variables:
+    K: &r retry
+  $aliased
+EOF_YAML
+done
 for indicator in '? timeout' '?: 3h'; do
   policy_job explicit-key "YAML mapping keys must not use tags, anchors, or explicit key syntax" <<EOF_YAML
   timeout: 3h
@@ -1558,6 +1765,14 @@ expect_policy_fail "$work/include.yml" "include is not allowed in this repositor
   printf '\n# comment\rinclude:\n  - local: jobs.yml\n'
 } > "$work/bare-cr-include.yml" || exit 1
 expect_policy_fail "$work/bare-cr-include.yml" "bare carriage returns are not allowed in CI YAML"
+# YAML 1.1 parsers also end a comment at NEL, LS, and PS.
+for line_break in '\302\205' '\342\200\250' '\342\200\251'; do
+  {
+    cat "$ci/allowed-tags.yml"
+    printf "\n# comment${line_break}include:\n  - local: jobs.yml\n"
+  } > "$work/unicode-break-include.yml" || exit 1
+  expect_policy_fail "$work/unicode-break-include.yml" "non-LF line breaks are not allowed in CI YAML"
+done
 awk '{ printf "%s\r\n", $0 }' "$ci/allowed-tags.yml" > "$work/crlf.yml" || exit 1
 if ! out=$(sh "$policy" "$work/crlf.yml" 2>&1); then
   echo "FAIL: CI policy must accept CRLF line endings: $out"
@@ -1593,8 +1808,22 @@ done
 awk '{ print } /^  rules:$/ { print "  \"rules\":" }' \
   "$ci/allowed-tags.yml" > "$work/workflow-duplicate-rules.yml" || exit 1
 expect_policy_fail "$work/workflow-duplicate-rules.yml" "duplicate workflow.rules list"
-awk '{ sub(/ \|\| \$CI_PIPELINE_SOURCE/, " \&\& $CI_PIPELINE_SOURCE"); print }' "$ci/allowed-tags.yml" > "$work/workflow-and.yml"
+awk '{ sub(/ \|\| \$CI_PIPELINE_SOURCE/, " \\&\\& $CI_PIPELINE_SOURCE"); print }' "$ci/allowed-tags.yml" > "$work/workflow-and.yml" || exit 1
+if ! grep -Fq '$CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "web"' "$work/workflow-and.yml"; then
+  echo "FAIL: the workflow-and fixture must replace || with &&"
+  fail=1
+fi
 expect_policy_fail "$work/workflow-and.yml" "incorrect workflow.rules routing or rule order"
+# A lone dash starts a rule whose body is on the following lines.
+awk '{ print } /^  rules:$/ { print "    -\n      when: always" }' \
+  "$ci/allowed-tags.yml" > "$work/workflow-bare-dash-first.yml" || exit 1
+expect_policy_fail "$work/workflow-bare-dash-first.yml" "incorrect workflow.rules routing or rule order"
+awk '
+  /^    - if:/ { sub(/^  /, ""); rules++ }
+  { print }
+  rules == 4 { print "  -\n    when: always"; rules++ }
+' "$ci/allowed-tags.yml" > "$work/workflow-bare-dash-last.yml" || exit 1
+expect_policy_fail "$work/workflow-bare-dash-last.yml" "incorrect workflow.rules routing or rule order"
 sed 's/qa|main/qa |main/' "$ci/held-mirror.yml" > "$work/workflow-regex-space.yml" || exit 1
 expect_policy_fail "$work/workflow-regex-space.yml" "incorrect workflow.rules routing or rule order"
 awk '{ print } /- if:.*CI_COMMIT_REF_PROTECTED/ { print "      variables: {BUSBAR_POOL_SUFFIX: \"-protected\"}" }' "$ci/allowed-tags.yml" > "$work/workflow-with-suffix.yml"
@@ -2226,8 +2455,8 @@ cp "$valid/busbar.json" "$work/-bucket/busbar.json" || exit 1
 expect_lint_output 1 "$work/non-regular/x.json: manifest must be a readable regular file" \
   sh "$lint" "$work/non-regular"
 mkdir "$work/fifo" && mkfifo "$work/fifo/busbar.json" || exit 1
-# Bound the check and let the linter cancel validation if a FIFO read hangs.
-expect_lint_output 1 "$work/fifo/busbar.json: manifest must be a readable regular file" \
+# Bound a lint and let the linter cancel validation if it hangs.
+bounded() {
   perl -e '
     my $pid = fork();
     defined $pid or die "fork: $!";
@@ -2236,12 +2465,23 @@ expect_lint_output 1 "$work/fifo/busbar.json: manifest must be a readable regula
     }
     $SIG{ALRM} = sub {
       kill "TERM", $pid;
-      die "manifest lint blocked on a FIFO\n";
+      die "manifest lint timed out\n";
     };
-    alarm 10;
+    alarm 30;
     waitpid($pid, 0) == $pid or die "waitpid: $!";
     exit($? & 127 ? 2 : $? >> 8);
-  ' -- sh "$lint" "$work/fifo"
+  ' -- "$@"
+}
+expect_lint_output 1 "$work/fifo/busbar.json: manifest must be a readable regular file" \
+  bounded sh "$lint" "$work/fifo"
+for escape in '\cA' '\x41' '\u0041'; do
+  fixture unterminated-class toplevel \
+    ".checkver = \"[\" + ($(jq -n --arg escape "$escape" '$escape') * 40)"
+  unterminated_path=$(display_path "$work/unterminated-class/busbar.json") || exit 1
+  expect_lint_output 1 \
+    "$unterminated_path: checkver string must be a non-empty regex or github shorthand" \
+    bounded sh "$lint" "$work/unterminated-class"
+done
 cp "$lint" "$work/jq-error/lint-manifests.sh" || exit 1
 cp "$root/scripts/check-strict-json.jq" "$work/jq-error/" || exit 1
 {
