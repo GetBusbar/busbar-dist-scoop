@@ -1552,6 +1552,29 @@ EOF_YAML
 } > "$work/include.yml" || exit 1
 expect_policy_fail "$work/include.yml" "include is not allowed in this repository's CI config"
 
+# YAML ends a comment at a bare carriage return, so the text after it is live.
+{
+  cat "$ci/allowed-tags.yml"
+  printf '\n# comment\rinclude:\n  - local: jobs.yml\n'
+} > "$work/bare-cr-include.yml" || exit 1
+expect_policy_fail "$work/bare-cr-include.yml" "bare carriage returns are not allowed in CI YAML"
+awk '{ printf "%s\r\n", $0 }' "$ci/allowed-tags.yml" > "$work/crlf.yml" || exit 1
+if ! out=$(sh "$policy" "$work/crlf.yml" 2>&1); then
+  echo "FAIL: CI policy must accept CRLF line endings: $out"
+  fail=1
+fi
+
+# A quote that starts a plain-scalar continuation line is content, not a quoted scalar.
+awk '{ print } /^  GIT_DEPTH:/ { print "  NOTE: first line\n    \047second line" }' \
+  "$ci/allowed-tags.yml" > "$work/plain-continuation-quote.yml" || exit 1
+if ! out=$(sh "$policy" "$work/plain-continuation-quote.yml" 2>&1); then
+  echo "FAIL: CI policy must accept a quote on a plain-scalar continuation line: $out"
+  fail=1
+fi
+awk '{ print } /^    \047second line$/ { print "include:\n  - local: jobs.yml\n# \047" }' \
+  "$work/plain-continuation-quote.yml" > "$work/plain-continuation-include.yml" || exit 1
+expect_policy_fail "$work/plain-continuation-include.yml" "include is not allowed in this repository's CI config"
+
 awk '{ print } /^variables:$/ { print "  timeout: \"30s\"\n  tags: \"nix\"" }' \
   "$ci/allowed-tags.yml" > "$work/root-variable-keywords.yml" || exit 1
 if ! out=$(sh "$policy" "$work/root-variable-keywords.yml" 2>&1); then
