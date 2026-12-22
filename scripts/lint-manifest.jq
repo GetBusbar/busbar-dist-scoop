@@ -46,10 +46,9 @@ def bad_rel_path($seg_re):
 def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
 def disallowed_bin_names:
   ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
+# Scoop saves a download under the leaf before any query. Only a fragment renames it.
 def download_filename:
-  (split("/") | last // "") |
-  (([capture(".*[?=]+(?<n>[\\w._-]+)\\z") | .n | ascii_downcase | select(contains(".") or reserved_device)][0])
-   // ((split("?")[0] // "") | ascii_downcase));
+  (split("/") | last // "") | (split("?")[0] // "") | ascii_downcase;
 def download_urls: if type == "array" then .[] else . end;
 def extractable_filename:
   (test("\\.exe\\z") | not) and
@@ -273,8 +272,12 @@ def decode_percent:
     end; "i");
 def url_source_filename:
   ((split("#")[0] // "") | split("?")[0] // "") | (split("/") | last // "") | decode_percent | ascii_downcase;
+# Any query value can name the asset that the server returns, as in dl?file=busbar-linux.zip&x=1.
+def query_filenames:
+  (split("#")[0] // "") | split("?")[1:][] | decode_percent |
+  split("[?&;=/\\\\]"; null)[] | select(contains(".")) | ascii_downcase;
 def is_non_windows_download:
-  [url_source_filename, download_filename] | any(
+  [url_source_filename, download_filename, query_filenames] | any(
     test("(?i)(?:^|[-_.])(?:linux|darwin|macos|freebsd|openbsd|netbsd)(?:[-_.]|$)|\\.(?:tar\\.(?:gz|bz2|xz|zst)|t[gbx]z|tar)\\z")
   );
 def is_approved_busbar_download_url:
@@ -282,7 +285,7 @@ def is_approved_busbar_download_url:
   ((split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; ""; "i") | split("/")) |
     all(test("\\A(?:\\.|%2e){1,2}\\z"; "i") | not));
 def is_wrong_arch_download($where):
-  [url_source_filename, download_filename] | any(
+  [url_source_filename, download_filename, query_filenames] | any(
     if ($where | test("arm64")) then
       test("(?i)(?:^|[-_.])(?:x86[_-]?64|amd64|x64|i[3-6]86|x86(?![_-]?64)|win32|thumb[a-z0-9]*|armv[0-9]+[a-z0-9]*|arm32|riscv[0-9]*|ppc[a-z0-9]*|mips[a-z0-9]*|s390x|loongarch[0-9]*)(?:[-_.]|$)")
     elif ($where | test("32bit")) then
@@ -420,7 +423,8 @@ def has_oniguruma_syntax:
   "(?:L[ultmo]?|M[nce]?|N[dlo]?|P[cdseifo]?|S[mcko]?|Z[slp]?|C[cfson]?)" as $category |
   "(?:c[A-Za-z]|[pP]\\{\($category)\\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})" as $shared_payload |
   "k<\\w+>" as $named_backref |
-  "\\\\(?:\($shared_payload)|\($named_backref)|[\\s\\S])" as $escape |
+  # Atomic: a second parse of each escape makes an unterminated class exponential.
+  "(?>\\\\(?:\($shared_payload)|\($named_backref)|[\\s\\S]))" as $escape |
   "\\\\(?:\($shared_payload)|[abdefnrstvwDSW])" as $class_escape |
   "(?:\($class_escape)|\\\\(?:[ABGZz]|\($named_backref)))" as $allowed_escape |
   "\\A\\\\[\\p{L}\\p{Mn}\\p{Pc}]" as $word_escape |

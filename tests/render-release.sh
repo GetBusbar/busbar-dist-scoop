@@ -26,68 +26,70 @@ cp "$tmp/migrate.good" "$tmp/migrate.sums"
 engine_digest=$(digest_of "$tmp/engine.sums")
 migrate_digest=$(digest_of "$tmp/migrate.sums")
 
+# reject_cmd OUT_DIR EXPECTED_ERROR COMMAND...: the command must fail for the named reason and write nothing.
 reject_cmd() {
   out_dir=$1
-  shift
-  if "$@" > "$tmp/log" 2>&1 || [ -e "$out_dir" ]; then
-    echo "FAIL: unsafe release accepted: $*" >&2
+  expected=$2
+  shift 2
+  if "$@" > "$tmp/log" 2>&1 || [ -e "$out_dir" ] || ! grep -Fq -- "$expected" "$tmp/log"; then
+    echo "FAIL: expected release rejection '$expected': $*" >&2
     cat "$tmp/log" >&2 || true
     exit 1
   fi
 }
 
 # Basic fail-closed checks on engine manifest, tag, and duplicates.
-reject_cmd "$tmp/bad-digest" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+reject_cmd "$tmp/bad-digest" "unapproved SHA256SUMS" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
   v9.8.7 "$tmp/engine.sums" bad-digest "$tmp/bad-digest"
-reject_cmd "$tmp/bad-sbom" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+reject_cmd "$tmp/bad-sbom" "missing SBOM for v9.8.6" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
   v9.8.6 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-sbom"
-reject_cmd "$tmp/bad-rc" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+reject_cmd "$tmp/bad-rc" "expected stable vMAJOR.MINOR.PATCH" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
   v9.8.7-rc.1 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-rc"
-reject_cmd "$tmp/bad-old" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
+reject_cmd "$tmp/bad-old" "requires Busbar 1.6.0 or later" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest "$migrate_digest" \
   v1.5.5 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-old"
 
 cp "$tmp/engine.good" "$tmp/engine-dup.sums"
 tail -1 "$tmp/engine.good" >> "$tmp/engine-dup.sums"
-reject_cmd "$tmp/bad-dup" perl scripts/render-release.pl v9.8.7 "$tmp/engine-dup.sums" "$(digest_of "$tmp/engine-dup.sums")" "$tmp/bad-dup" busbar
+reject_cmd "$tmp/bad-dup" "duplicate entry for busbar-x86_64-pc-windows-msvc-lite.exe" perl scripts/render-release.pl v9.8.7 "$tmp/engine-dup.sums" "$(digest_of "$tmp/engine-dup.sums")" "$tmp/bad-dup" busbar
 
 # Fail closed: busbar-migrate must never render without --migrate-sums and --migrate-digest,
 # even when engine SHA256SUMS contains canonical versioned OR obsolete unversioned migrate ZIPs.
-reject_cmd "$tmp/bad-mig-missing" perl scripts/render-release.pl v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-missing"
+reject_cmd "$tmp/bad-mig-missing" "busbar-migrate requires --migrate-sums and --migrate-digest" perl scripts/render-release.pl v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-missing"
 
 cp "$tmp/engine.good" "$tmp/engine-with-canonical-mig.sums"
 grep 'busbar-migrate-9\.8\.7-' "$tmp/migrate.good" >> "$tmp/engine-with-canonical-mig.sums"
-reject_cmd "$tmp/bad-mig-engine-canonical" perl scripts/render-release.pl v9.8.7 "$tmp/engine-with-canonical-mig.sums" \
+reject_cmd "$tmp/bad-mig-engine-canonical" "busbar-migrate requires --migrate-sums and --migrate-digest" perl scripts/render-release.pl v9.8.7 "$tmp/engine-with-canonical-mig.sums" \
   "$(digest_of "$tmp/engine-with-canonical-mig.sums")" "$tmp/bad-mig-engine-canonical" busbar-migrate
 
 cp "$tmp/engine.good" "$tmp/engine-with-legacy-mig.sums"
 perl -MDigest::SHA=sha256_hex -e 'my $f = "busbar-migrate-x86_64-pc-windows-msvc.zip"; print sha256_hex($f), "  $f\n";' >> "$tmp/engine-with-legacy-mig.sums"
-reject_cmd "$tmp/bad-mig-engine-legacy" perl scripts/render-release.pl v9.8.7 "$tmp/engine-with-legacy-mig.sums" \
+reject_cmd "$tmp/bad-mig-engine-legacy" "busbar-migrate requires --migrate-sums and --migrate-digest" perl scripts/render-release.pl v9.8.7 "$tmp/engine-with-legacy-mig.sums" \
   "$(digest_of "$tmp/engine-with-legacy-mig.sums")" "$tmp/bad-mig-engine-legacy" busbar-migrate
 
-reject_cmd "$tmp/bad-mig-digest" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest bad-digest \
+reject_cmd "$tmp/bad-mig-digest" "unapproved migrate SHA256SUMS" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-digest bad-digest \
   v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-digest"
-reject_cmd "$tmp/bad-mig-pair" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
+reject_cmd "$tmp/bad-mig-pair" "--migrate-sums and --migrate-digest must be supplied together" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
   v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-pair"
 # Fail closed on repeated manifest / approval-digest options or unknown flags.
-reject_cmd "$tmp/bad-dup-mig-sums-1" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-sums "$tmp/migrate.sums" \
+reject_cmd "$tmp/bad-dup-mig-sums-1" "duplicate --migrate-sums option" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" --migrate-sums "$tmp/migrate.sums" \
   --migrate-digest "$migrate_digest" v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-dup-mig-sums-1"
-reject_cmd "$tmp/bad-dup-mig-sums-2" perl scripts/render-release.pl --migrate-sums="$tmp/migrate.sums" --migrate-sums "$tmp/migrate.sums" \
+reject_cmd "$tmp/bad-dup-mig-sums-2" "duplicate --migrate-sums option" perl scripts/render-release.pl --migrate-sums="$tmp/migrate.sums" --migrate-sums "$tmp/migrate.sums" \
   --migrate-digest "$migrate_digest" v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-dup-mig-sums-2"
-reject_cmd "$tmp/bad-dup-mig-digest-1" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
+reject_cmd "$tmp/bad-dup-mig-digest-1" "duplicate --migrate-digest option" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
   --migrate-digest "$migrate_digest" --migrate-digest "$migrate_digest" v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-dup-mig-digest-1"
-reject_cmd "$tmp/bad-dup-mig-digest-2" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
+reject_cmd "$tmp/bad-dup-mig-digest-2" "duplicate --migrate-digest option" perl scripts/render-release.pl --migrate-sums "$tmp/migrate.sums" \
   --migrate-digest="$migrate_digest" --migrate-digest="$migrate_digest" v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-dup-mig-digest-2"
-reject_cmd "$tmp/bad-unknown-sums" perl scripts/render-release.pl --sums "$tmp/engine.sums" --digest "$engine_digest" \
+reject_cmd "$tmp/bad-unknown-sums" "unknown option --sums" perl scripts/render-release.pl --sums "$tmp/engine.sums" --digest "$engine_digest" \
   v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-unknown-sums" busbar
 
 sed '/busbar-migrate-9\.8\.7\.cdx\.json/d' "$tmp/migrate.good" > "$tmp/migrate-nosbom.sums"
-reject_cmd "$tmp/bad-mig-nosbom" perl scripts/render-release.pl --migrate-sums "$tmp/migrate-nosbom.sums" \
+reject_cmd "$tmp/bad-mig-nosbom" "missing busbar-migrate SBOM for 9.8.7" perl scripts/render-release.pl --migrate-sums "$tmp/migrate-nosbom.sums" \
   --migrate-digest "$(digest_of "$tmp/migrate-nosbom.sums")" v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-nosbom"
 
 # Fail closed: busbar-lite must refuse missing canonical executable and obsolete Lite ZIP fallback.
 sed '/busbar-x86_64-pc-windows-msvc-lite\.exe$/d' "$tmp/engine.good" > "$tmp/engine-legacy-lite.sums"
 perl -MDigest::SHA=sha256_hex -e 'my $f = "busbar-lite-x86_64-pc-windows-msvc.zip"; print sha256_hex($f), "  $f\n";' >> "$tmp/engine-legacy-lite.sums"
-reject_cmd "$tmp/bad-legacy-lite" perl scripts/render-release.pl v9.8.7 "$tmp/engine-legacy-lite.sums" \
+reject_cmd "$tmp/bad-legacy-lite" "missing busbar-x86_64-pc-windows-msvc-lite.exe" perl scripts/render-release.pl v9.8.7 "$tmp/engine-legacy-lite.sums" \
   "$(digest_of "$tmp/engine-legacy-lite.sums")" "$tmp/bad-legacy-lite" busbar-lite
 
 # Canonical 3-package render and strict release lint.
