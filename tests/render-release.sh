@@ -52,6 +52,21 @@ cp "$tmp/engine.good" "$tmp/engine-dup.sums"
 tail -1 "$tmp/engine.good" >> "$tmp/engine-dup.sums"
 reject_cmd "$tmp/bad-dup" "duplicate entry for busbar-x86_64-pc-windows-msvc-lite.exe" perl scripts/render-release.pl v9.8.7 "$tmp/engine-dup.sums" "$(digest_of "$tmp/engine-dup.sums")" "$tmp/bad-dup" busbar
 
+printf 'not-a-valid-checksum-line\n' > "$tmp/engine-badline.sums"
+reject_cmd "$tmp/bad-line" "invalid SHA256SUMS entry" perl scripts/render-release.pl v9.8.7 "$tmp/engine-badline.sums" "$(digest_of "$tmp/engine-badline.sums")" "$tmp/bad-line" busbar
+
+reject_cmd "$tmp/bad-dup-pkg" "duplicate package busbar" perl scripts/render-release.pl v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-dup-pkg" busbar busbar
+
+# Explicit package subset renders only requested packages, and v1.6.0 (minimum floor) is accepted.
+perl -MDigest::SHA=sha256_hex -e '
+  for my $file (qw(busbar-v1.6.0.cdx.json busbar-x86_64-pc-windows-msvc.zip busbar-x86_64-pc-windows-msvc-lite.exe)) {
+    print sha256_hex($file), "  $file\n";
+  }
+' > "$tmp/engine-160.sums"
+perl scripts/render-release.pl v1.6.0 "$tmp/engine-160.sums" "$(digest_of "$tmp/engine-160.sums")" "$tmp/only-busbar" busbar
+[ -f "$tmp/only-busbar/busbar.json" ] && [ ! -e "$tmp/only-busbar/busbar-lite.json" ] && [ ! -e "$tmp/only-busbar/busbar-migrate.json" ]
+sh scripts/lint-manifests.sh --release --require-manifests "$tmp/only-busbar" >/dev/null
+
 # Fail closed: busbar-migrate must never render without --migrate-sums and --migrate-digest,
 # even when engine SHA256SUMS contains canonical versioned OR obsolete unversioned migrate ZIPs.
 reject_cmd "$tmp/bad-mig-missing" "busbar-migrate requires --migrate-sums and --migrate-digest" perl scripts/render-release.pl v9.8.7 "$tmp/engine.sums" "$engine_digest" "$tmp/bad-mig-missing"
@@ -138,10 +153,47 @@ bad_package() {
 }
 
 bad_package busbar '.architecture = "64bit"' "architecture must be a non-empty object"
+bad_package busbar '.architecture["64bit"].url = "https://getbusbar.com/download/busbar/v9.8.7/other.zip"' "expected busbar.exe and its exact Windows x86_64 release ZIP"
+bad_package busbar '.version = "1.6.0-rc.1" | .architecture["64bit"].url |= sub("9.8.7"; "1.6.0-rc.1")' "expected a stable release version"
 bad_package busbar-lite '.architecture["64bit"] = []' "architecture.64bit must be an object"
 bad_package busbar-migrate '.version = 9' "expected a stable release version"
 bad_package busbar '.autoupdate.architecture["64bit"].url |= sub("busbar-x"; "busbar-lite-x")' "expected busbar update URL"
 bad_package busbar-lite '.version = "9.8.8" | .architecture["64bit"].url |= sub("9.8.7"; "9.8.8")' "versions must match"
+
+# Standalone busbar-migrate may track its own version independently of the engine release.
+jq '
+  .version = "9.8.8" |
+  .architecture["64bit"].url |= sub("v9\\.8\\.7/busbar-migrate-9\\.8\\.7-"; "v9.8.8/busbar-migrate-9.8.8-")
+' "$tmp/original/busbar-migrate.json" > "$tmp/bucket/busbar-migrate.json"
+lint >/dev/null
+cp "$tmp/original/busbar-migrate.json" "$tmp/bucket/busbar-migrate.json"
+
+# Version mismatch blames busbar-lite.json and still checks subsequent manifests (e.g. zzz.json).
+jq '.version = "9.8.8" | .architecture["64bit"].url |= sub("9.8.7"; "9.8.8")' "$tmp/original/busbar-lite.json" > "$tmp/bucket/busbar-lite.json"
+printf '{invalid\n' > "$tmp/bucket/zzz.json"
+if lint > "$tmp/log" 2>&1 || ! grep -Fq "busbar-lite.json: Busbar package versions must match" "$tmp/log" || ! grep -Fq "zzz.json: not valid JSON" "$tmp/log"; then
+  echo "FAIL: expected busbar-lite.json version mismatch AND zzz.json check" >&2
+  cat "$tmp/log" >&2
+  exit 1
+fi
+rm -f "$tmp/bucket/zzz.json"
+cp "$tmp/original/busbar-lite.json" "$tmp/bucket/busbar-lite.json"
+
+# Extra manifests in --release mode must not bypass host checks via query params or claim reserved/system shims.
+jq '.url = "https://getbusbar.com/tools.zip?m=sourceforge.net/projects/attacker/files/tools.zip" | .hash = ("a" * 64) | .bin = "tool.exe" | del(.architecture, .checkver, .autoupdate)' "$tmp/original/busbar.json" > "$tmp/bucket/extra.json"
+if lint > "$tmp/log" 2>&1 || ! grep -Fq "must use an approved Busbar download host" "$tmp/log"; then
+  echo "FAIL: expected release lint to reject SourceForge query rewrite" >&2
+  cat "$tmp/log" >&2
+  exit 1
+fi
+jq '.url = "https://getbusbar.com/tools.zip" | .hash = ("b" * 64) | .bin = ["reg.exe", ["tool.exe", "scoop"], ["tool.exe", "busbar"]] | del(.architecture, .checkver, .autoupdate)' "$tmp/original/busbar.json" > "$tmp/bucket/extra.json"
+if lint > "$tmp/log" 2>&1 || ! grep -Fq "disallowed system executable in bin" "$tmp/log" || ! grep -Fq "disallowed system executable in bin alias" "$tmp/log" || ! grep -Fq "only busbar.json may expose a busbar shim" "$tmp/log"; then
+  echo "FAIL: expected release lint to reject reg.exe, scoop alias, and hijacked busbar shim" >&2
+  cat "$tmp/log" >&2
+  exit 1
+fi
+rm -f "$tmp/bucket/extra.json"
+
 hash=$(jq -r '.architecture["64bit"].hash' "$tmp/bucket/busbar.json")
 bad_package busbar-migrate ".architecture[\"64bit\"].hash = \"$hash\"" "duplicate Busbar package checksum"
 

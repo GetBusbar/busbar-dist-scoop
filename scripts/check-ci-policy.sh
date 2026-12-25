@@ -48,7 +48,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
   function quote_escape(q, c, after) {
     return (q == dq && c == "\\") || (q == sq && c == sq && after == sq)
   }
-  function uncomment(s, q,    i, c, before, after, boundary, closed_quote) {
+  function uncomment(s, q,    i, c, before, after, boundary, closed_quote, closed_flow) {
     boundary = (q == "") ? 1 : 0
     for (i = 1; i <= length(s); i++) {
       c = substr(s, i, 1)
@@ -61,7 +61,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
           closed_quote = i
           boundary = 0
         }
-      } else if (c == "#" && (i == 1 || before ~ /[[:space:]]/)) {
+      } else if (c == "#" && (i == 1 || before ~ /[[:space:]]/ || closed_flow == i - 1)) {
         return trim(substr(s, 1, i - 1))
       } else if (c ~ /[[:space:]]/) {
         continue
@@ -78,6 +78,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       } else if (c == "{" || c == "[" || c == ",") {
         boundary = 1
       } else if (c == "}" || c == "]") {
+        closed_flow = i
         boundary = 0
       } else if (c == ":" && (after == "" || after ~ /[[:space:],{}\[\]]/ || closed_quote == i - 1)) {
         boundary = 1
@@ -130,6 +131,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
         if (match(substr(s, i + 1), /[[:space:],{}\[\]]/)) i += RSTART - 1
         else break
       } else if (c == "{" || c == "[") {
+        if (flow_depth == 0) flow_open_line = NR
         if (flow_depth > 0) flow_node_start[flow_depth] = 0
         flow_map[++flow_depth] = (c == "{")
         flow_key_start[flow_depth] = 1
@@ -204,7 +206,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
     if (job_line && !job_tags)
       report(job_line, "job must declare an explicit non-empty tags list")
     job_name = ""
-    job_line = job_indent = job_timeout = job_tags = 0
+    job_line = job_indent = job_timeout = job_tags = job_key_seen = 0
   }
   function anchor_name(s) {
     return substr(s, 2, match(s " ", /[[:space:]]/) - 2)
@@ -428,7 +430,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
     protected = "$CI_COMMIT_REF_PROTECTED==" dq "true" dq "&&("
     mirror_branch = "$CI_COMMIT_BRANCH=~/^(qa|main)$/"
     mirror_refs = mirror_branch "||$CI_COMMIT_TAG=~/^v[0-9]/||"
-    reserved = "^(default|workflow|stages|variables|include|image|services|before_script|after_script|cache|spec)$"
+    reserved = "^(default|workflow|stages|variables|include|image|services|before_script|after_script|cache)$"
   }
   {
     if (NR == 1) sub(/^\357\273\277/, "")
@@ -456,6 +458,19 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
     if (s == "") next
     if (block_scalar && indent > block_indent) next
     block_scalar = 0
+    if (!indent && !inside_flow && s ~ /^(---|\.\.\.)([[:space:]]|$)/) {
+      if (s ~ /^\.\.\.([[:space:]]|$)/) {
+        doc_ended = 1
+      } else if (seen_content || doc_ended) {
+        report(NR, "multiple YAML documents are not allowed in CI config")
+      }
+      next
+    }
+    if (doc_ended) {
+      report(NR, "multiple YAML documents are not allowed in CI config")
+      doc_ended = 0
+    }
+    seen_content = 1
     continuing_flow = flow_depth
     if (!continuing_flow) {
       if (indent <= parallel_indent) parallel_indent = 0
@@ -473,7 +488,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
         report(NR, "CI policy fields must use block mappings")
     } else {
       flow_policy_mapping = 0
-      if (match(s, /^(-[[:space:]]+)?(("([^"\\]|\\.)*"|\047[^\047]*\047|[^: "\047]+)[[:space:]]*:[[:space:]]*([&!][^[:space:]]*[[:space:]]+)*)?[{\[]/)) {
+      if (!scalar_continuation && match(s, /^(-[[:space:]]+)?((("([^"\\]|\\.)*"|\047[^\047]*\047)[[:space:]]*:[[:space:]]*|[^: "\047]+[[:space:]]*:[[:space:]]+)([&!][^[:space:]]*[[:space:]]+)*)?[{\[]/)) {
         flow_checked = 1
         check_flow_keys(substr(s, RLENGTH))
       }
@@ -531,8 +546,10 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
         next
       }
       if (block_list && indent > tag_item_indent) {
-        report(NR, "multiline block-form runner tags are unsupported")
-        next
+        if (tag_list) {
+          report(NR, "multiline block-form runner tags are unsupported")
+          next
+        }
       }
       if (indent >= tag_indent && (s == "-" || s ~ /^-[[:space:]]/) && tag_value == "") {
         tag_item_indent = indent
@@ -545,19 +562,26 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
           scalar[name] = item
           if (item ~ /^[!{]/) unchecked_anchor[name] = 1
         }
-        if (tag_list) check_tag(item, NR)
-        if (!block_list) saved_tags = "[" item "]"
-        else saved_tags = substr(saved_tags, 1, length(saved_tags) - 1) "," item "]"
-        block_list = 1
-        next
-      }
-      if (indent > tag_indent && tag_value == "" && !block_list && s ~ /^\[/) {
+        if (tag_list) {
+          check_tag(item, NR)
+          if (!block_list) saved_tags = "[" item "]"
+          else saved_tags = substr(saved_tags, 1, length(saved_tags) - 1) "," item "]"
+          block_list = 1
+          next
+        }
+        if (!in_matrix && !in_variables && item !~ /:([[:space:]]|$)/) {
+          if (!block_list) saved_tags = "[" item "]"
+          else saved_tags = substr(saved_tags, 1, length(saved_tags) - 1) "," item "]"
+          block_list = 1
+        }
+      } else if (indent > tag_indent && tag_value == "" && !block_list && s ~ /^\[/) {
         tag_value = saved_tags = s
         if (s ~ /\]$/) finish_list()
         else flow = 1
-        next
+        if (tag_list) next
+      } else if (tag_list || indent <= tag_indent) {
+        finish_list()
       }
-      finish_list()
     }
     if (continuing_flow) next
 
@@ -566,7 +590,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
       root_variables = 0
       root_variable_indent = 0
       variables_indent = -1
-      workflow = (s ~ /^(workflow|"workflow"|\047workflow\047)[[:space:]]*:[[:space:]]*$/)
+      workflow = (s ~ /^(workflow|"workflow"|\047workflow\047)[[:space:]]*:([[:space:]]|$)/)
       if (workflow && ++workflows != 1) report(NR, "duplicate workflow mapping")
       workflow_indent = 0
       rules = 0
@@ -652,7 +676,7 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
     } else if (s == field) {
       if (job_line && (!job_indent || indent < job_indent)) {
         job_indent = indent
-        job_timeout = job_tags = 0
+        job_timeout = job_tags = job_key_seen = 0
       }
       if (root_variables && (!root_variable_indent || indent < root_variable_indent))
         root_variable_indent = indent
@@ -687,6 +711,10 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
         (in_variables || variable_mapping || in_matrix || parallel_indent || parallel_flow_mapping))
       unchecked_anchor[name] = 1
     if (key == "<<") {
+      if (workflow)
+        report(NR, "YAML merge key << is not allowed in workflow")
+      if (job_property && job_key_seen)
+        report(NR, "YAML merge key << must appear before other job keys")
       merge_unchecked = (in_variables || in_matrix)
       merge_indent = indent + length(s) - length(field)
       merge_open = merge_node = (flow_value == "")
@@ -695,8 +723,11 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
         check_merge(flow_value, NR)
         merge_flow = flow_depth
       }
-    } else if (!indent && flow_value ~ /^\*/ && (key == "default" || key !~ reserved))
-      check_aliases(flow_value, NR)
+    } else {
+      if (job_property) job_key_seen = 1
+      if (!indent && flow_value ~ /^\*/ && (key == "default" || key !~ reserved))
+        check_aliases(flow_value, NR)
+    }
     if (!inside_flow) {
       flow_policy_mapping = (flow_value ~ /^\{/ && !in_variables && !variable_mapping && !in_matrix && !parallel_flow_mapping)
       if (flow_value ~ /^\{/ && (indent == 0 || key == "<<" ||
@@ -760,6 +791,8 @@ REQ_TAGS="$require_tags" LC_ALL=C awk '
   }
   END {
     if (anchor_quote) report(anchor_quote_line, "unterminated multiline quoted YAML scalar")
+    if (flow_depth > 0) report(flow_open_line, "unterminated YAML flow collection")
+    if (flow) report(tag_line, "unterminated YAML flow list")
     check_anchors(NR)
     if (retry_flow_line) report(retry_flow_line, "incomplete retry mapping or retry.when list")
     if (retry_line) finish_retry()

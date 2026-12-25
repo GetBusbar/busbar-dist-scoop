@@ -18,8 +18,14 @@ def valid_arch: . == "64bit" or . == "32bit" or . == "arm64";
 
 def is_nonempty_str: (type == "string") and test("\\S");
 def has_unresolved_placeholder: test("\\$[A-Za-z0-9_]+");
+def max_version_length: 256;
+def max_bin_length: 512;
+def max_bin_count: 64;
+def max_extractor_length: 1024;
+def max_replace_length: 256;
+def max_capture_count: 64;
 def is_semver:
-  (type == "string") and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
+  (type == "string") and (length <= max_version_length) and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
 def max_url_length: 2048;
 def max_url_count: 16;
 def is_https_url:
@@ -37,6 +43,7 @@ def is_sha256:
 def bad_rel_path($seg_re):
   (type != "string")
   or (. == "")
+  or (length > max_bin_length)
   or test("\\A[\\\\/]")
   or test("[\\\\/]\\z")
   or contains(":")
@@ -45,7 +52,16 @@ def bad_rel_path($seg_re):
   or reserved_path;
 def bad_strict_rel_path: bad_rel_path("\\A[A-Za-z0-9._-]+\\z");
 def disallowed_bin_names:
-  ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe"];
+  ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+   "rundll32.exe", "regsvr32.exe", "certutil.exe", "msiexec.exe", "bash.exe", "sh.exe", "wsl.exe",
+   "reg.exe", "regedit.exe", "net.exe", "net1.exe", "sc.exe", "schtasks.exe", "wmic.exe",
+   "bitsadmin.exe", "curl.exe", "tar.exe", "ssh.exe", "scp.exe", "ftp.exe", "tftp.exe",
+   "xcopy.exe", "robocopy.exe", "icacls.exe", "takeown.exe", "attrib.exe", "diskpart.exe",
+   "bcdedit.exe", "vssadmin.exe", "whoami.exe", "taskkill.exe", "tasklist.exe", "findstr.exe",
+   "forfiles.exe", "pcalua.exe", "explorer.exe", "control.exe", "hh.exe", "odbcconf.exe",
+   "installutil.exe", "regasm.exe", "regsvcs.exe", "msbuild.exe", "csc.exe", "vbc.exe",
+   "syncappvpublishingserver.exe", "mavinject.exe", "cmstp.exe", "infdefaultinstall.exe",
+   "presentationhost.exe", "msdt.exe", "scoop.exe"];
 # Scoop saves a download under the leaf before any query. Only a fragment renames it.
 def download_filename:
   (split("/") | last // "") | (split("?")[0] // "") | ascii_downcase;
@@ -229,7 +245,9 @@ def check_url_hash_pair($o; $where; $version):
     else empty end
   else empty end);
 def check_bin_target($where):
-  if type == "string" and reserved_path then
+  if type == "string" and (length > max_bin_length) then
+    "unsafe path in bin\($where): \(. | display)"
+  elif type == "string" and reserved_path then
     "reserved Windows device name in bin\($where): \(. | display)"
   elif bad_strict_rel_path then
     "unsafe path in bin\($where): \(. | display)"
@@ -241,7 +259,7 @@ def check_bin_target($where):
     empty
   end;
 def check_bin_alias($where):
-  if (type != "string") or (test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z") | not) or test("[. ]\\z") then
+  if (type != "string") or (length > max_bin_length) or (test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z") | not) or test("[. ]\\z") then
     "unsafe bin alias\($where): \(. | display)"
   elif reserved_device then
     "reserved Windows device name in bin alias\($where): \(. | display)"
@@ -254,9 +272,11 @@ def check_bin_alias($where):
     empty
   end;
 def bin_shim_names:
-  (if type == "array" then .[] else . end) |
-  if type == "string" then (path_segments | last // empty) | ascii_downcase | sub("\\.exe\\z"; "")
-  elif type == "array" then .[1] | strings | ascii_downcase
+  (if type == "array" then .[:max_bin_count][] else . end) |
+  if type == "string" then
+    if length > max_bin_length then empty
+    else (path_segments | last // empty) | ascii_downcase | sub("\\.exe\\z"; "") end
+  elif type == "array" then .[1] | strings | select(length <= max_bin_length) | ascii_downcase
   else empty end;
 def decode_percent:
   gsub("(?<bytes>%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3})|%[89a-f][0-9a-f]";
@@ -282,6 +302,10 @@ def is_non_windows_download:
   );
 def is_approved_busbar_download_url:
   test("\\Ahttps://(?:getbusbar\\.com(?::[0-9]+)?/|github\\.com/GetBusbar/[A-Za-z0-9._-]+/releases/download/[^/?#]+/[^/?#]+(?:[?#].*)?\\z)"; "i") and
+  # Scoop's handle_special_urls rewrites URLs containing sourceforge.net/projects/ or fosshub.com/ anywhere.
+  (test("(?:sourceforge\\.net/projects?/|fosshub\\.com/)"; "i") | not) and
+  ((decode_percent | test("(?:sourceforge\\.net/projects?/|fosshub\\.com/)"; "i")) | not) and
+  (($ARGS.named.release != "1") or (contains("?") | not)) and
   ((split("#")[0] | split("?")[0] | sub("\\Ahttps://[^/]+"; ""; "i") | split("/")) |
     all(test("\\A(?:\\.|%2e){1,2}\\z"; "i") | not));
 def is_wrong_arch_download($where):
@@ -307,6 +331,18 @@ def check_bin_shims($names; $where):
   (if (($file | split("/") | last) == "busbar.json") and
       (any($names[]; . == "busbar") | not) then
     "busbar.json must expose a busbar shim\($where)"
+   else empty end),
+  (if ($ARGS.named.release == "1") then
+     ($file | split("/") | last) as $manifest_name |
+     (if ($manifest_name != "busbar.json") and any($names[]; . == "busbar") then
+        "only busbar.json may expose a busbar shim\($where)"
+      else empty end),
+     (if ($manifest_name != "busbar-lite.json") and any($names[]; . == "busbar-lite") then
+        "only busbar-lite.json may expose a busbar-lite shim\($where)"
+      else empty end),
+     (if ($manifest_name != "busbar-migrate.json") and any($names[]; . == "busbar-migrate") then
+        "only busbar-migrate.json may expose a busbar-migrate shim\($where)"
+      else empty end)
    else empty end);
 def check_bin($val; $where):
   if ($val | type) == "string" then
@@ -314,6 +350,7 @@ def check_bin($val; $where):
     else check_bin_shims([$val | bin_shim_names]; $where), ($val | check_bin_target($where)) end
   elif ($val | type) == "array" then
     if ($val | length) == 0 then "bin\($where) must be non-empty"
+    elif ($val | length) > max_bin_count then "bin\($where) must not contain more than \(max_bin_count) entries"
     else
       check_bin_shims([$val | bin_shim_names]; $where),
       ($val[] |
@@ -442,7 +479,7 @@ def has_oniguruma_syntax:
       (test($word_escape) and (test("\\A\($class_escape)\\z") | not)) or
       test("\\A\($posix_class)\\z"))));
 def is_regex($flags):
-  is_nonempty_str and (has_oniguruma_syntax | not) and
+  is_nonempty_str and (length <= max_extractor_length) and (has_oniguruma_syntax | not) and
   (. as $pattern | try ("" | test($pattern; $flags) | true) catch false);
 def is_regex: is_regex("");
 def regex_captures:
@@ -580,7 +617,7 @@ def xpath_expr:
     then .rest[1:] | unary_expr | .nodes = false | binary_tail else . end;
   unary_expr | binary_tail;
 def is_xpath:
-  is_nonempty_str and (test("[[:cntrl:]]") | not) and
+  is_nonempty_str and (length <= max_extractor_length) and (test("[[:cntrl:]]") | not) and
   (try (xpath_tokens | xpath_expr | .nodes and (.unsupported_node | not) and (.min_depth > 0) and (.rest | length == 0)) catch false);
 
 def jsonpath_int64:
@@ -620,7 +657,7 @@ def is_jsonpath:
   "/\($pattern)/[imsx]*" as $regex |
   "(?:\($reference)|\($value) *(?:(?:===?|!==?|<>|<=?|>=?) *\($right_value)|=~ *\($regex)))" as $condition |
   "(?:\\.\\.)?\\[ *\\?\\( *\($condition)(?: *(?:&&|\\|\\|) *\($condition))* *\\) *\\]" as $filter |
-  is_nonempty_str and (test("[\\x00-\\x1f\\x7f]") | not) and
+  is_nonempty_str and (length <= max_extractor_length) and (test("[\\x00-\\x1f\\x7f]") | not) and
   (try (
     test("\\A\\$(?:\($step)|\($filter))+\\z") and
     # Scan whole literals so their contents are never mistaken for selectors.
@@ -637,6 +674,9 @@ def is_jsonpath:
 
 def conflicting_selectors: has("xpath") and (has("jsonpath") or has("jp"));
 def check_replace_references($pattern; $replacement):
+  if ($replacement | length) > max_replace_length then
+    "checkver.replace exceeds maximum length of \(max_replace_length) characters"
+  else
   "\\$(?:(?<dollar>\\$)|(?<number>[0-9]+)|\\{(?<braced>\\w+)\\}|[&`'+_])" as $substitution |
   ($replacement | gsub($substitution; .dollar // "") |
     select(test("[^A-Za-z0-9._+-]")) |
@@ -651,12 +691,16 @@ def check_replace_references($pattern; $replacement):
     (.[1] // .[2]) | strings | . as $ref |
     select(if test("\\A[0-9]+\\z") then tonumber > $numbered
            else $names | index($ref) == null end) |
-    "checkver.replace references nonexistent capture group \($ref | display)");
+    "checkver.replace references nonexistent capture group \($ref | display)")
+  end;
 def capture_word: "[A-Za-z][A-Za-z0-9]*";
 def check_checkver_capture_names:
-  [regex_captures[] | .name | strings] | unique as $names |
-  if ($names | length) > 64 then
-    "checkver regex defines too many named captures (maximum 64)"
+  regex_captures as $groups |
+  ([$groups[] | .name | strings] | unique) as $names |
+  if ($groups | length) > max_capture_count then
+    "checkver regex defines too many capture groups (maximum \(max_capture_count))"
+  elif ($names | length) > max_capture_count then
+    "checkver regex defines too many named captures (maximum \(max_capture_count))"
   else
     "[^\\x00-\\x7f]" as $non_ascii |
     ($names | group_by(ascii_downcase)[] | select(length > 1) |
@@ -756,7 +800,7 @@ def check_update_hash($where):
   end;
 def update_samples($current):
   (["1.7.0", "1.2.3-rc.1", "2.0.0", "1.7.0+build.1",
-    ($current | select(type == "string" and length > 0))] | unique[]) as $version |
+    ($current | select(type == "string" and length > 0 and length <= max_version_length))] | unique[]) as $version |
   ($version | split("-")) as $parts |
   ($parts[0] | split(".")) as $numbers |
   ([$version | capture("(?<matchHead>[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)(?<matchTail>.*)")][0] // {}) +
@@ -783,11 +827,14 @@ def update_capture_samples:
    else null end) |
   if is_regex then
     regex_captures as $groups |
-    ([$groups[] | select(.name == null)] | length) as $unnamed |
-    # Distinct numeric stand-ins also work in URL port positions.
-    [($groups[] | .name | strings | capture_title_case),
-     (range(1; $unnamed + 1) | tostring)] | unique | to_entries |
-    map({key: ("match" + .value), value: ((101 + .key) | tostring)}) | from_entries
+    if ($groups | length) > max_capture_count then {}
+    else
+      ([$groups[] | select(.name == null)] | length) as $unnamed |
+      # Distinct numeric stand-ins also work in URL port positions.
+      [($groups[] | .name | strings | capture_title_case),
+       (range(1; $unnamed + 1) | tostring)] | unique | to_entries |
+      map({key: ("match" + .value), value: ((101 + .key) | tostring)}) | from_entries
+    end
   else {} end;
 def expand_update_template($sample):
   reduce ($sample | keys_unsorted | sort_by(-length)[]) as $key
@@ -884,8 +931,7 @@ def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $c
   [$url | download_urls] as $urls |
   select(($urls | length) <= max_url_count and all($urls[]; is_https_url and length <= max_url_length)) |
   " under \($where)" as $scope |
-  (($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
-  [
+  [($captures + update_samples($current)) as $sample | ($urls | map(expand_update_template($sample))) as $expanded |
     (if $check_urls then
       ($urls[] | strings | select(is_https_url) | url_embedded_versions("")[] |
         "url\($scope) contains hardcoded version \(. | display)"),
@@ -897,7 +943,7 @@ def check_update_downloads($url; $current_url; $bin; $extract_dir; $captures; $c
      else empty end),
     check_download_contents($expanded; $bin; $extract_dir; $scope),
     check_direct_update_filenames($urls; $expanded; $current_url; $bin; $scope)
-  ]) | unique[];
+  ] | unique[];
 def has_custom_checkver_capture($captures):
   . as $template |
   any($captures | keys_unsorted[]; . as $key | $template | contains("$" + $key)) or
@@ -966,7 +1012,10 @@ def check_autoupdate:
         (($update.architecture | objects | .[$arch] | objects) // {}) as $arch_update |
         ($arch_update.hash // $update.hash) as $hash |
         (if $arch_update | has("hash") then "autoupdate.architecture.\($arch).hash" else "autoupdate.hash" end) as $where |
-        check_effective_update_hash($arch_update.url // $update.url; (($hash | objects) // {}); $captures; $manifest.version; $where)
+        check_effective_update_hash($arch_update.url // $update.url; (($hash | objects) // {}); $captures; $manifest.version; $where),
+        (if ($arch_update | has("hash")) and ($update | has("hash")) and (($update.hash | type) == "object") then
+          check_effective_update_hash($arch_update.url // $update.url; $update.hash; $captures; $manifest.version; "autoupdate.hash")
+         else empty end)
       end),
       (select(has("url")) |
         $manifest.architecture | objects | to_entries[] | select(.key | valid_arch) |
@@ -998,30 +1047,33 @@ def check_autoupdate:
           to_entries[] | .key as $arch | ("autoupdate.architecture." + ($arch[:120] | gsub("[^A-Za-z0-9_-]"; "?"))) as $where |
           (($manifest.architecture | objects) // {}) as $manifest_arches |
           (($manifest_arches[$arch] | objects) // {}) as $target |
-          (if ($arch | valid_arch | not) then "unsupported autoupdate architecture: \($arch | display)" else empty end),
-          (if ($manifest_arches | has($arch) | not) then "\($where) requires a corresponding manifest architecture" else empty end),
-          (.value |
-            if type != "object" then "\($where) must be an object"
-            else
-              unknown_fields(["url", "hash", "extract_dir"]; $where),
-              (if ($manifest | has("hash")) and has("hash") then
-                "hash under \($where) is ignored when the manifest has a root hash"
-               else empty end),
-              (if ($update | has("extract_dir")) and has("extract_dir") then
-                "extract_dir under \($where) is ignored when autoupdate has a root extract_dir"
-               else empty end),
-              (if ($manifest | has("url")) and has("url") then
-                "url under \($where) is ignored when the manifest has a root url"
-               else empty end),
-              (if has("url") and $target.url == null then
-                "url under \($where) requires a corresponding manifest architecture url"
-               else empty end),
-              (if has("url") or
-                  $target.url != null or
-                  ($manifest_arches[$arch] != null and $manifest.url != null) then empty
-               else "missing url under \($where)" end),
-              check_update_fields($where; $target; $manifest; $update; $captures; $manifest.version)
-            end)
+          if ($arch | valid_arch | not) then
+            "unsupported autoupdate architecture: \($arch | display)"
+          else
+            (if ($manifest_arches | has($arch) | not) then "\($where) requires a corresponding manifest architecture" else empty end),
+            (.value |
+              if type != "object" then "\($where) must be an object"
+              else
+                unknown_fields(["url", "hash", "extract_dir"]; $where),
+                (if ($manifest | has("hash")) and has("hash") then
+                  "hash under \($where) is ignored when the manifest has a root hash"
+                 else empty end),
+                (if ($update | has("extract_dir")) and has("extract_dir") then
+                  "extract_dir under \($where) is ignored when autoupdate has a root extract_dir"
+                 else empty end),
+                (if ($manifest | has("url")) and has("url") then
+                  "url under \($where) is ignored when the manifest has a root url"
+                 else empty end),
+                (if has("url") and $target.url == null then
+                  "url under \($where) requires a corresponding manifest architecture url"
+                 else empty end),
+                (if has("url") or
+                    $target.url != null or
+                    ($manifest_arches[$arch] != null and $manifest.url != null) then empty
+                 else "missing url under \($where)" end),
+                check_update_fields($where; $target; $manifest; $update; $captures; $manifest.version)
+              end)
+          end
         end
       else empty end)
     end

@@ -12,7 +12,11 @@ case "$(uname -sm)" in
 esac
 
 work=
-cleanup() { if [ -n "$work" ]; then rm -rf "$work"; fi; }
+cleanup() {
+  rc=$?
+  if [ -n "$work" ]; then rm -rf "$work"; fi
+  exit "$rc"
+}
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 work=$(mktemp -d "${TMPDIR:-/tmp}/busbar-mirror-XXXXXX")
@@ -34,6 +38,14 @@ if [ -n "${CI_COMMIT_BRANCH:-}" ] && [ -n "${CI_COMMIT_SHA:-}" ]; then
   fi
 fi
 
+if [ -z "${CI_JOB_TOKEN:-}" ]; then
+  echo "mirror: CI_JOB_TOKEN is required" >&2
+  exit 1
+fi
+if [ -z "${CI_API_V4_URL:-}" ]; then
+  echo "mirror: CI_API_V4_URL is required" >&2
+  exit 1
+fi
 (umask 077; printf 'JOB-TOKEN: %s\n' "$CI_JOB_TOKEN" > "$hdr")
 bin="busbar-release-$target"
 url="$CI_API_V4_URL/projects/29/packages/generic/busbar-release-tools/$REV/$bin"

@@ -4,6 +4,9 @@
 use strict;
 use warnings;
 use Digest::SHA qw(sha256_hex);
+use File::Basename qw(dirname);
+use File::Path qw(remove_tree);
+use File::Temp qw(tempdir);
 use JSON::PP;
 
 my $usage = "usage: render-release.pl [--migrate-sums FILE --migrate-digest DIGEST] TAG SHA256SUMS APPROVED_DIGEST OUT [PACKAGE ...]\n";
@@ -82,6 +85,7 @@ my $migrate_base = 'https://getbusbar.com/download/busbar-migrate';
 my (%output, %used);
 for my $name (@packages) {
     exists $description{$name} or die "unknown package $name\n";
+    !exists $output{$name} or die "duplicate package $name\n";
     my ($base, $asset, $update_asset, $bin, $pkg_hashes);
     if ($name eq 'busbar') {
         $base = $engine_base;
@@ -119,9 +123,18 @@ for my $name (@packages) {
         },
     });
 }
-mkdir $out or die "$out: $!\n";
-for my $name (@packages) {
-    open my $file, '>:raw', "$out/$name.json" or die "$name: $!\n";
-    print {$file} $output{$name} or die "$name: $!\n";
-    close $file or die "$name: $!\n";
-}
+!-e $out or die "$out: File exists\n";
+my $stage = tempdir('.render-release.XXXXXX', DIR => dirname($out), CLEANUP => 0);
+eval {
+    for my $name (@packages) {
+        open my $file, '>:raw', "$stage/$name.json" or die "$name: $!\n";
+        print {$file} $output{$name} or die "$name: $!\n";
+        close $file or die "$name: $!\n";
+    }
+    rename $stage, $out or die "$out: $!\n";
+    1;
+} or do {
+    my $err = $@ || "failed to write release manifests\n";
+    remove_tree($stage, { safe => 0 }) if defined $stage && -d $stage;
+    die $err;
+};

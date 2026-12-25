@@ -464,10 +464,17 @@ done
 reject url-query-any-param-wrong-arch toplevel '.url = "https://getbusbar.com/dl?file=busbar%2Daarch64.zip&x=1#/busbar.zip"' "wrong-architecture download asset"
 accept url-query-any-param-windows toplevel '.url = "https://getbusbar.com/dl?file=busbar-windows.zip&v=1.6.0#/busbar.zip"'
 reject notes-ansi-escape toplevel '.notes = "\u001b[2Jspoof"' "notes contains disallowed control characters"
+reject notes-array-ansi-escape toplevel '.notes = ["ok", "\u001b[2Jspoof"]' "notes contains disallowed control characters"
 reject empty-notes-array toplevel '.notes = []' "notes array must not be empty"
 reject description-ansi-escape toplevel '.description = "Busbar \u001b[31mred"' "description contains disallowed control characters"
 reject autoupdate-empty-url-clean-diag release-full '.autoupdate.architecture["64bit"].url = "" | .autoupdate.architecture["64bit"].hash = {"url":"https://getbusbar.com/$version/SHA256SUMS"}' "url under autoupdate.architecture.64bit must be an https:// URL"
 reject autoupdate-unapproved-host release-full '.autoupdate.architecture["64bit"].url = "https://evil.example/v$version/busbar-x86_64-pc-windows-msvc.zip"' "url under autoupdate.architecture.64bit must use an approved Busbar download host"
+reject autoupdate-shadowed-root-hash-bad release-full '
+  .autoupdate.architecture["64bit"].hash = {"url": "https://getbusbar.com/download/busbar/v$version/SHA256SUMS"} |
+  .autoupdate.hash = {"url": "http://evil.example/v$version/SHA256SUMS?x=1"}
+' "autoupdate.hash.url must be an https:// URL ending in /SHA256SUMS"
+reject url-sourceforge-query-rewrite toplevel '.url = "https://getbusbar.com/tools.zip?m=sourceforge.net/projects/attacker/files/tools.zip"' "url (top level, no architecture block) must use an approved Busbar download host"
+reject checkver-too-many-unnamed-captures toplevel '.checkver = ("(a)" * 65)' "checkver regex defines too many capture groups"
 # The host allowlist covers every bucket manifest, not only busbar.json.
 reject_generic generic-unapproved-download-host toplevel '.url = "https://attacker.example/busbar-cli-1.6.0-windows.zip" | .bin = "busbar-cli.exe"' "url (top level, no architecture block) must use an approved Busbar download host"
 accept github-release-download-host release-full '
@@ -1302,33 +1309,33 @@ variables-merge-list:
       - *shared
 
 job-merge:
+  <<: *interruptible
   timeout: 3h
   tags: [busbar]
-  <<: *interruptible
 
 job-merge-flow:
-  timeout: 3h
-  tags: [busbar]
   <<: [
     *interruptible, # first
     *stage
   ]
+  timeout: 3h
+  tags: [busbar]
   artifacts: {paths: [logs]}
 
 job-merge-block:
-  timeout: 3h
-  tags: [busbar]
   <<:
     - *interruptible
     - *stage
-
-job-merge-mapping:
   timeout: 3h
   tags: [busbar]
+
+job-merge-mapping:
   <<:
     environment: {name: qa}
     rules:
       - {when: always}
+  timeout: 3h
+  tags: [busbar]
 EOF_YAML
 if ! out=$(sh "$policy" "$work/allowed-merges.yml" 2>&1); then
   echo "FAIL: CI policy must accept merges of checked mappings and variables: $out"
@@ -1392,6 +1399,86 @@ for retry in '2' '{ max: 2 }' '{ when: [] }' '{}'; do
   retry: $retry
 EOF_YAML
 done
+policy_job retry-max-too-high "retry.max must be 0, 1, or 2" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  retry: { max: 3, when: [runner_system_failure] }
+EOF_YAML
+policy_job merge-after-tags "YAML merge key << must appear before other job keys" <<'EOF_YAML'
+  timeout: 3h
+  tags: [busbar]
+  <<: *base
+EOF_YAML
+cat "$ci/allowed-tags.yml" > "$work/workflow-merge.yml" || exit 1
+cat >> "$work/workflow-merge.yml" <<'EOF_YAML' || exit 1
+.wf: &wf
+  rules:
+    - when: always
+EOF_YAML
+awk '{ print } /^workflow:/ { print "  <<: *wf" }' "$work/workflow-merge.yml" > "$work/workflow-merge-bad.yml"
+expect_policy_fail "$work/workflow-merge-bad.yml" "YAML merge key << is not allowed in workflow"
+cat "$ci/allowed-tags.yml" > "$work/dup-workflow-anchor.yml" || exit 1
+cat >> "$work/dup-workflow-anchor.yml" <<'EOF_YAML' || exit 1
+workflow: &wf
+  rules:
+    - when: always
+EOF_YAML
+expect_policy_fail "$work/dup-workflow-anchor.yml" "duplicate workflow mapping"
+cat "$ci/allowed-tags.yml" > "$work/job-named-spec.yml" || exit 1
+cat >> "$work/job-named-spec.yml" <<'EOF_YAML' || exit 1
+spec:
+  script: echo ok
+EOF_YAML
+expect_policy_fail "$work/job-named-spec.yml" "job must declare an explicit timeout of at least 3h"
+cat "$ci/allowed-tags.yml" > "$work/multi-doc.yml" || exit 1
+cat >> "$work/multi-doc.yml" <<'EOF_YAML' || exit 1
+---
+extra:
+  timeout: 3h
+  tags: [busbar]
+  script: echo ok
+EOF_YAML
+expect_policy_fail "$work/multi-doc.yml" "multiple YAML documents are not allowed in CI config"
+cat "$ci/allowed-tags.yml" > "$work/flow-skip-triggers.yml" || exit 1
+cat >> "$work/flow-skip-triggers.yml" <<'EOF_YAML' || exit 1
+trigger-job:
+  timeout: 3h
+  tags: [busbar]
+  script:
+    - echo:[
+    - >
+      [ "$c" = "[" ]
+    - &s [a]#c
+bad-after:
+  timeout: 5m
+  tags: [native-protected]
+  script: echo bad
+EOF_YAML
+expect_policy_fail "$work/flow-skip-triggers.yml" "retired protected runner tag native-protected"
+cat "$ci/allowed-tags.yml" > "$work/anchored-matrix-suffix.yml" || exit 1
+cat >> "$work/anchored-matrix-suffix.yml" <<'EOF_YAML' || exit 1
+anchored-matrix:
+  timeout: 3h
+  tags: [busbar]
+  parallel:
+    matrix: &m
+      - BUSBAR_POOL_SUFFIX: ["x"]
+  script: echo ok
+EOF_YAML
+expect_policy_fail "$work/anchored-matrix-suffix.yml" "BUSBAR_POOL_SUFFIX is retired and forbidden"
+cat "$ci/allowed-tags.yml" > "$work/anchored-script-multiline.yml" || exit 1
+cat >> "$work/anchored-script-multiline.yml" <<'EOF_YAML' || exit 1
+anchored-script:
+  timeout: 3h
+  tags: [busbar]
+  script: &s
+    - echo first
+      second
+EOF_YAML
+if ! out=$(sh "$policy" "$work/anchored-script-multiline.yml" 2>&1); then
+  echo "FAIL: CI policy must accept harmless anchored multiline script list: $out"
+  fail=1
+fi
 policy_job retry-flow-exit-codes "retry.exit_codes is forbidden" <<'EOF_YAML'
   timeout: 3h
   tags: [busbar]

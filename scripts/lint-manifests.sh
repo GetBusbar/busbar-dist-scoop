@@ -1,6 +1,7 @@
 #!/bin/sh
 # Lint Scoop manifests in a bucket directory (default: bucket/).
-# Pass --release to check production package bindings and matching versions.
+# Pass --release to check production package bindings (busbar-lite and
+# busbar-migrate bindings are always checked) and matching engine versions.
 # Pass --require-manifests (or REQUIRE_MANIFESTS=1) to fail if no manifests exist.
 set -u
 release=0
@@ -130,7 +131,7 @@ cancel_validation() {
   fi
 }
 trap cancel_validation HUP INT TERM
-snapshot_dir=$(mktemp -d) || exit 1
+snapshot_dir=$(mktemp -d "${TMPDIR:-/tmp}/lint-manifests.XXXXXX") || exit 1
 if [ "$cancelled" -ne 0 ]; then
   exit 1
 fi
@@ -179,7 +180,9 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
   wc_bin=$6
   tr_bin=$7
   release=$8
-  version=
+  busbar_version=
+  lite_version=
+  lite_file=
   digests=
   fail=0
   found=
@@ -271,13 +274,13 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
                   if [ "$release" = 1 ]; then
                     current=$("$jq_bin" -er .version "$snap") || exit 1
                     digest=$("$jq_bin" -er ".architecture[\"64bit\"].hash" "$snap") || exit 1
-                    if [ -n "$version" ] && [ "$current" != "$version" ]; then
-                      report "Busbar package versions must match"; exit 1
-                    fi
-                    case " $digests " in
-                      *" $digest "*) report "duplicate Busbar package checksum"; exit 1 ;;
+                    case $rel in
+                      busbar.json) busbar_version=$current ;;
+                      busbar-lite.json) lite_version=$current; lite_file=$f ;;
                     esac
-                    version=$current
+                    case " $digests " in
+                      *" $digest "*) report "duplicate Busbar package checksum"; fail=1 ;;
+                    esac
                     digests="$digests $digest"
                   fi ;;
               esac
@@ -310,6 +313,11 @@ printf 'lint-manifests: %s, %s/\n' "$jq_version" "$display_dir"
         fail=1 ;;
     esac
   done
+  if [ "$release" = 1 ] && [ -n "$busbar_version" ] && [ -n "$lite_version" ] && [ "$lite_version" != "$busbar_version" ]; then
+    f=$lite_file
+    report "Busbar package versions must match"
+    fail=1
+  fi
   [ "$fail" = 0 ] || exit 1
   if [ -n "$found" ]; then
     if [ "$has_busbar" = 0 ]; then
