@@ -91,16 +91,16 @@ perl scripts/render-release.pl --migrate-sums "$MIGRATE_SUMS" --migrate-digest "
 sh scripts/lint-manifests.sh --release --require-manifests "$STAGE"
 ```
 
-Supply the stable tag, the verified `SHA256SUMS` and the digest of that manifest from the verified owner-signed release handoff. Never derive the approval digest from an untrusted download. The versioned SBOM identifies the tag. The renderer requires all three packages by default. Append explicit names such as `busbar` to stage a subset. Publish the selected files together in `bucket/`, including the default gateway.
+Supply the stable tag, the verified `SHA256SUMS` and the digest of that manifest from the verified owner-signed release handoff. Never derive the approval digest from an untrusted download. The versioned SBOM identifies the tag. The renderer requires all three packages by default. Append explicit names such as `busbar` to stage a subset. Publish the selected files together in `bucket/`, including the default gateway. When `busbar-lite.json` is present in `bucket/`, `busbar.json` and `busbar-lite.json` share the engine version and must be updated together (note that `busbar-release publish latest` currently updates only `bucket/busbar.json`, so use `render-release.pl` to stage both when `busbar-lite.json` is published). `busbar-migrate.json` tracks its own standalone tool release and may move independently of the engine version.
 
-`busbar.json` pins `busbar-x86_64-pc-windows-msvc.zip` from `https://getbusbar.com/download/busbar/v<version>/`. `busbar-lite.json` pins the canonical raw desktop Lite executable `busbar-x86_64-pc-windows-msvc-lite.exe` (shimmed as `busbar-lite`) from the same engine release. `busbar-migrate.json` requires `--migrate-sums` and `--migrate-digest` and pins `busbar-migrate-<version>-x86_64-pc-windows-msvc.zip` from its standalone tool release at `https://getbusbar.com/download/busbar-migrate/v<version>/` verified against its own `SHA256SUMS` and `busbar-migrate-<version>.cdx.json` SBOM. Release lint checks those bindings, distinct package digests and matching versions. Signature verification belongs to the release pipeline.
+`busbar.json` pins `busbar-x86_64-pc-windows-msvc.zip` from `https://getbusbar.com/download/busbar/v<version>/`. `busbar-lite.json` pins the canonical raw desktop Lite executable `busbar-x86_64-pc-windows-msvc-lite.exe` (shimmed as `busbar-lite`) from the same engine release. `busbar-migrate.json` requires `--migrate-sums` and `--migrate-digest` and pins `busbar-migrate-<version>-x86_64-pc-windows-msvc.zip` from its standalone tool release at `https://getbusbar.com/download/busbar-migrate/v<version>/` verified against its own `SHA256SUMS` and `busbar-migrate-<version>.cdx.json` SBOM. Release lint checks those bindings, distinct package digests and matching engine versions (`busbar.json` and `busbar-lite.json`). Signature verification belongs to the release pipeline.
 
 ## Manifest lint rules
 
-The linter rejects a manifest in any of these cases. The fixtures under `tests/fixtures/` cover each one:
+The linter rejects a manifest in any of these cases. The fixtures under `tests/fixtures/` and inline cases in `tests/run.sh` cover each one:
 
 - The file is not strict JSON.
-- `version`, `description`, `license`, `hash` or `bin` is missing, or `bin` is empty.
+- `version`, `description`, `homepage`, `license`, `hash` or `bin` is missing, or `bin` is empty.
 - `version` is not valid semver.
 - `hash` is not a 64-character lowercase hexadecimal SHA-256.
 - `url`, `homepage` or `autoupdate` uses `http://` instead of `https://`.
