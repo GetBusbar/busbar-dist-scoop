@@ -2168,7 +2168,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$limit" = 104857600 ] && [ "$proto" = '=https' ] || exit 2
 [ "$(cat "${header#@}")" = 'JOB-TOKEN: test-token' ] || exit 2
-[ "$url" = 'https://gitlab.example/api/v4/projects/29/packages/generic/busbar-release-tools/6668cb005492f9c8c6e6feb3a223c5ff0c7c2ec8/busbar-release-x86_64-unknown-linux-gnu' ] || exit 2
+[ "$url" = 'https://gitlab.example/api/v4/projects/29/packages/generic/busbar-release-tools/d92a42c7c2c703f97b7873f5d65bc4d17701a01d/busbar-release-x86_64-unknown-linux-gnu' ] || exit 2
 echo call >> "$MIRROR_STATE/curl-calls"
 calls=$(($(wc -l < "$MIRROR_STATE/curl-calls")))
 case "$MIRROR_CASE" in
@@ -2184,7 +2184,7 @@ cat > "$work/mirror-bin/sha256sum" <<'EOF_MIRROR_CHECKSUM'
 #!/bin/sh
 [ "$#" -eq 2 ] && [ "$1" = -c ] && [ "$2" = - ] || exit 1
 IFS= read -r line || exit 1
-expected=88a85eec54e8a8f5b094c73457fb63c3d4183ee4bc5d093198a6422b8381bf93
+expected=2731da0f04b79fac5182201df05a11a519cfa02cfc6f280d46fc308fa7dba79b
 path=${line#"$expected  "}
 : > "$MIRROR_STATE/checksum-called"
 [ "$path" != "$line" ] && cmp -s "$path" "$MIRROR_BINARY" && [ "$MIRROR_CASE" != bad-checksum ]
